@@ -21,6 +21,7 @@
 | code | 2026-11-28 | 862034b | CONCERNS | |
 | code | 2026-11-28 | 3c0c122 | CONCERNS | |
 | code | 2026-11-28 | 8d1a168 | CONCERNS | 2026-11-28: Owner accepts the intermittent Windows full-suite search timeouts for opening the PR. Not merge approval. |
+| code | 2026-11-28 | 0fdb14c | CONCERNS | 2026-11-28: Owner accepts for squash merge the intermittent Windows search timeouts, macOS store timing failure, and macOS session EOF (possibly audit queue saturation). T038 remains incomplete. |
 
 ## Design review of `3254097` (BLOCK): handling
 
@@ -350,7 +351,26 @@ With `CGO_ENABLED=0`, targeting `^(TestSendStdioProtocolAuditAndShutdown|TestShe
 | `go test ./cmd/whatsapp-mcp -count=1 -timeout 15m` (Windows) | Exit 0; package passed, 227.674 s |
 | `go vet ./cmd/whatsapp-mcp`, `gofmt -l` on the two modified tests, and `git diff --check` | Exit 0 each |
 
-The follow-up used synthetic fixtures. GitHub CI and owner re-review have not run on this patch.
+The follow-up used synthetic fixtures. On 2026-11-28, `gh run view 46173855521 --repo tiger-seo/whatsapp-mcp`
+confirmed that [PR CI attempt 2](https://github.com/tiger-seo/whatsapp-mcp/actions/runs/46173855521/attempts/2)
+succeeded at `0fdb14c` without code changes. Seven jobs passed (the main check, three native test jobs, and three
+real ffmpeg jobs); the on-demand heavy store job was skipped. Attempt 1 at the same commit failed on macOS:
+`TestSendAbuseDisconnectedAndRapid/rapid_repeated_sends` received EOF after the burst, and `TestPerContactMemory/even`
+measured `LastInteraction` at 86.46 ms against its 50 ms test threshold. Neither failure recurred on the rerun.
+This does not establish the cause of either failure.
+
+### Code Re-review of `0fdb14c` (2026-11-28 UTC)
+
+The reviewer confirmed the CI results and found no defect in the CLI test changes. On Windows/amd64 with
+`CGO_ENABLED=0`, `go test ./... -count=1 -timeout 30m` exited 0 (11 packages passed; one had no tests).
+The two revised CLI tests passed 20 repetitions together and additional single-CPU runs. The rapid-send
+test passed 90 repetitions including 40 with `-cpu 1`. `gofmt -l .`, `go vet ./...`, `go mod verify`, all
+five CLI cross-builds, and vet, build and test for the session-check helper passed. CI ran govulncheck.
+
+The verdict remains `CONCERNS`: slow draining of the mandatory diagnostics queue could explain the macOS
+EOF during a burst of sends, but the failing run did not establish the cause. The macOS store timing
+failure and earlier Windows search timeouts did not recur in the cited verification. Full real-account
+acceptance remains incomplete.
 
 ### Not done
 
