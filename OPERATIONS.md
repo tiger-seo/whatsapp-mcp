@@ -439,6 +439,12 @@ number it maps to count as the same recipient. Nothing in a tool call, a stored 
 the list. The list limits **who** receives, not **what**: a client that was misled by a message can still send
 stored text or an allowed file to a permitted recipient, and with `*` to anyone.
 
+**File access.** `send_allowed_dirs` restricts the files the MCP server can open for sending; it does not
+restrict a client's own file or shell access. A client that can read a file elsewhere and write to an allowed
+directory can place the file there; the server checks its current path, not where it came from. The recipient
+allow-list still applies, but does not prevent sending file contents as text to an allowed recipient. To limit
+which data a client can disclose, restrict its filesystem and shell permissions separately, or leave sending off.
+
 ### Limits
 
 - One send at a time. While a send runs, every other tool call of the session, reads included, is answered `busy`.
@@ -506,4 +512,3 @@ See the [feature verification record](specs/008-send-messages/verification.md). 
 simulated WhatsApp server and, for the converter, a stand-in program and a real ffmpeg. **It has not been tried on
 a real account**: delivery, how a phone shows each type and voice note, the real server's refusals and a client's
 own time limit are unverified.
-

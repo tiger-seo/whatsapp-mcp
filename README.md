@@ -29,6 +29,10 @@ Launch `stdio` only from a trusted local client. It can read all stored chats, c
 confirmation, and the client or its AI provider may retain results. It can send, without asking you, to every listed
 recipient. The tools cannot pair or recover.
 
+`send_allowed_dirs` limits which files the MCP server can open for sending (by default, only in `<data dir>/outbox`).
+It does not sandbox Claude Code or another client with its own file or shell access. Such a client can place
+files in the outbox if it has write access there. See [Sending](OPERATIONS.md#sending-feature-008).
+
 ## Connect to Claude Code
 
 Use a local `whatsapp-mcp` executable. If you are building from source, run `go build ./cmd/whatsapp-mcp`
