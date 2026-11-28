@@ -84,18 +84,6 @@ func runSendChild(events string, args []string) int {
 	return code
 }
 
-func awaitFile(t *testing.T, path string) {
-	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		if _, err := os.Stat(path); err == nil {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no %s from the child", filepath.Base(path))
-		}
-	}
-}
-
 func TestSendStdioProtocolAuditAndShutdown(t *testing.T) {
 	const (
 		message = "synthetic-secret-message"
@@ -126,26 +114,47 @@ func TestSendStdioProtocolAuditAndShutdown(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = child.Process.Kill() }()
-			out := bufio.NewReader(stdout)
+			type outputLine struct {
+				data []byte
+				err  error
+			}
+			lines := make(chan outputLine, 1)
+			go func() {
+				defer close(lines)
+				out := bufio.NewReader(stdout)
+				for {
+					line, err := out.ReadBytes('\n')
+					select {
+					case lines <- outputLine{line, err}:
+					case <-ctx.Done():
+						return
+					}
+					if err != nil {
+						return
+					}
+				}
+			}()
 			write := func(frame string) {
 				t.Helper()
 				if _, err := io.WriteString(stdin, frame+"\n"); err != nil {
 					t.Fatal(err)
 				}
 			}
-			// reply reads one line of stdout, which must be a protocol reply to id.
-			reply := func(id int) string {
+			parseReply := func(line outputLine, id int) string {
 				t.Helper()
-				line, err := out.ReadBytes('\n')
 				var m struct {
 					JSONRPC string
 					ID      int
 					Result  json.RawMessage
 				}
-				if err != nil || json.Unmarshal(line, &m) != nil || m.JSONRPC != "2.0" || m.ID != id {
-					t.Fatalf("stdout line %q, %v; want the reply to %d", line, err, id)
+				if line.err != nil || json.Unmarshal(line.data, &m) != nil || m.JSONRPC != "2.0" || m.ID != id || len(m.Result) == 0 {
+					t.Fatalf("stdout line %q, %v; want the result for %d", line.data, line.err, id)
 				}
 				return string(m.Result)
+			}
+			reply := func(id int) string {
+				t.Helper()
+				return parseReply(<-lines, id)
 			}
 			call := func(id int, tool string, arguments map[string]any) {
 				t.Helper()
@@ -161,6 +170,57 @@ func TestSendStdioProtocolAuditAndShutdown(t *testing.T) {
 				call(id, tool, arguments)
 				return reply(id)
 			}
+			isBusy := func(result string) bool {
+				var r struct {
+					IsError           bool
+					StructuredContent struct{ Error struct{ Code string } }
+				}
+				return json.Unmarshal([]byte(result), &r) == nil && r.IsError && r.StructuredContent.Error.Code == "busy"
+			}
+			nextID := 2
+			// Reading a reply can beat the release of the previous tool credit. A busy refusal
+			// means no attempt reached the fake session; never retry any other result.
+			whenReady := func(tool string, args map[string]any) string {
+				for range 50 {
+					id := nextID
+					nextID++
+					if got := exchange(id, tool, args); !isBusy(got) {
+						return got
+					}
+				}
+				t.Fatalf("%s stayed busy after 50 requests", tool)
+				return ""
+			}
+			// A held call either reaches the fake session or is refused before admission.
+			startHeld := func(tool string, args map[string]any, marker string) int {
+				path := filepath.Join(events, marker)
+				tick := time.NewTicker(5 * time.Millisecond)
+				defer tick.Stop()
+				deadline := time.NewTimer(10 * time.Second)
+				defer deadline.Stop()
+				for range 50 {
+					id := nextID
+					nextID++
+					call(id, tool, args)
+					for waiting := true; waiting; {
+						select {
+						case line := <-lines:
+							if got := parseReply(line, id); !isBusy(got) {
+								t.Fatalf("%s returned before %s: %s", tool, marker, got)
+							}
+							waiting = false
+						case <-tick.C:
+							if _, err := os.Stat(path); err == nil {
+								return id
+							}
+						case <-deadline.C:
+							t.Fatalf("no %s from the child", marker)
+						}
+					}
+				}
+				t.Fatalf("%s stayed busy before %s", tool, marker)
+				return 0
+			}
 			write(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`)
 			reply(1)
 			write(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
@@ -175,45 +235,45 @@ func TestSendStdioProtocolAuditAndShutdown(t *testing.T) {
 			file := func(file string) map[string]any {
 				return map[string]any{"recipient": sendChildPhone, "media_path": filepath.Join(outbox, file), "caption": caption}
 			}
-			if got := exchange(2, "send_message", text(sendChildPhone, message)); !strings.Contains(got, `"sent":true`) {
+			if got := whenReady("send_message", text(sendChildPhone, message)); !strings.Contains(got, `"sent":true`) {
 				t.Fatalf("send_message = %s", got)
 			}
-			if got := exchange(3, "send_file", file(name)); !strings.Contains(got, `"media_type":"document"`) {
+			if got := whenReady("send_file", file(name)); !strings.Contains(got, `"media_type":"document"`) {
 				t.Fatalf("send_file = %s", got)
 			}
-			if got := exchange(4, "send_message", text("491511000009", message)); !strings.Contains(got, `"not_permitted"`) {
+			if got := whenReady("send_message", text("491511000009", message)); !strings.Contains(got, `"not_permitted"`) {
 				t.Fatalf("refused = %s", got)
 			}
 
 			// During a send a read is refused as busy; afterwards it works.
-			call(5, "send_message", text(sendChildPhone, "synthetic-secret-hold"))
-			awaitFile(t, filepath.Join(events, "send_held"))
-			if got := exchange(6, "list_chats", map[string]any{}); !strings.Contains(got, `"busy"`) {
+			heldID := startHeld("send_message", text(sendChildPhone, "synthetic-secret-hold"), "send_held")
+			readID := nextID
+			nextID++
+			if got := exchange(readID, "list_chats", map[string]any{}); !isBusy(got) {
 				t.Fatalf("a read during a send = %s", got)
 			}
 			if err := os.WriteFile(filepath.Join(events, "release"), nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if got := reply(5); !strings.Contains(got, `"sent":true`) {
+			if got := reply(heldID); !strings.Contains(got, `"sent":true`) {
 				t.Fatalf("held send = %s", got)
 			}
-			if got := exchange(7, "list_chats", map[string]any{}); strings.Contains(got, `"isError":true`) {
+			if got := whenReady("list_chats", map[string]any{}); strings.Contains(got, `"isError":true`) {
 				t.Fatalf("a read after the send = %s", got)
 			}
 
 			// A shutdown during an upload cancels it.
-			call(8, "send_file", file(held))
-			awaitFile(t, filepath.Join(events, "upload_held"))
+			startHeld("send_file", file(held), "upload_held")
 			start := time.Now()
 			if err := stdin.Close(); err != nil {
 				t.Fatal(err)
 			}
 			// Whatever else reaches stdout is protocol too.
-			rest, err := io.ReadAll(out)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, line := range bytes.Split(bytes.TrimSpace(rest), []byte("\n")) {
+			for record := range lines {
+				if record.err != nil && record.err != io.EOF {
+					t.Fatal(record.err)
+				}
+				line := bytes.TrimSpace(record.data)
 				if len(line) != 0 && (!json.Valid(line) || !bytes.Contains(line, []byte(`"jsonrpc":"2.0"`))) {
 					t.Errorf("stdout holds %q", line)
 				}

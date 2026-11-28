@@ -331,6 +331,27 @@ Linux and macOS, and the real ffmpeg tests on those three platforms. Each skippe
 heavy store job. This verifies the follow-up in native CI; it does not explain the earlier local
 Windows timeouts, change the review verdict, or verify real-account acceptance.
 
+### CLI Test Stability Follow-up (2026-11-28 UTC)
+
+The [PR run at `5d8edbb`](https://github.com/tiger-seo/whatsapp-mcp/actions/runs/46171325621) failed
+in two CLI tests. On Linux, the test read a send reply before the guard released the tool credit;
+an immediate read returned `busy`. During the first local WSL2 pass with only that read retried,
+the same refusal occurred between the first two send-tool requests (1 of 50 runs). The revised test
+retries only explicit `busy` refusals with fresh request IDs and still checks the number of actual
+sends and uploads. On Windows, the reconciliation test did not see an ordinary diagnostic before
+shutdown; it now keeps stdin open until that record is written. Server behavior is unchanged.
+
+With `CGO_ENABLED=0`, targeting `^(TestSendStdioProtocolAuditAndShutdown|TestShellReconcileMergesBeforeTheOwner)$`:
+
+| Command or check | Result |
+| --- | --- |
+| `go test ./cmd/whatsapp-mcp -run <pattern> -count=100 -timeout 6m` (Windows) | Exit 0; 100 repetitions of each test, 74.831 s |
+| Same command with `-buildvcs=false` and `TMPDIR=/var/tmp` (Ubuntu under WSL2) | Exit 0; 100 repetitions of each test, 59.139 s |
+| `go test ./cmd/whatsapp-mcp -count=1 -timeout 15m` (Windows) | Exit 0; package passed, 227.674 s |
+| `go vet ./cmd/whatsapp-mcp`, `gofmt -l` on the two modified tests, and `git diff --check` | Exit 0 each |
+
+The follow-up used synthetic fixtures. GitHub CI and owner re-review have not run on this patch.
+
 ### Not done
 
 | Task | State |
