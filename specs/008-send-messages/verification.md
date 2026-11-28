@@ -378,3 +378,42 @@ acceptance remains incomplete.
 | --- | --- |
 | T037 | documentation written; the `docs/roadmap.md` "Done" line waits for the merge |
 | T038 | real account: **not verified**; needs the owner's permission for each step, including the client time-limit measurement |
+
+## Real-Account Sends (2026-11-28 UTC, owner's permission per step)
+
+This section corrects the statements above that no real account was used: on 2026-11-28 the owner's account sent
+messages through `stdio` to one personal chat. Each send was confirmed by the owner before it ran. The recipient, text
+and file are redacted here. The server returned `sent: true` for a text, an MP4 sent as video and an MP3 sent as a
+document. That confirms the server's result only, not delivery or playback on the recipient's device.
+
+T038 is **not complete**. Still not run: an image (JPG), a PDF, an Ogg file sent as a voice note, an MP3 sent as a
+voice note, and the client time-limit measurement.
+
+| Time (UTC) | Tool | Result | Notes |
+| --- | --- | --- | --- |
+| before 16:31 | `send_message` (text) | `not_permitted`, twice | Expected: `send_allowed_recipients` was empty. The second attempt followed adding the recipient to `config.toml`, but the server that had started earlier still held the old list. |
+| 16:31 | `send_message` (text) | `sent: true` | After the owner reconnected the MCP server with `/mcp`. A running server reads its configuration only at start. |
+| 16:39 | `send_message` (text) | `sent: true` | Owner-approved reply. |
+| 16:42 | `send_message` (text) | `sent: true` | Owner-approved text. |
+| 16:44 | `send_file` (video, 2.3 MB MP4, H.264/AAC) | `sent: true`, media type `video` | The file was first refused with `file_refused` because its folder was not in `send_allowed_dirs`. The assistant then moved it into the default outbox with a shell command, which bypassed the restriction. Recorded in `docs/backlog/008-send-dirs-allowlist-not-a-boundary.md`. |
+| 16:46 | `send_message` (text) | `sent: true` | Owner-approved question about the video. |
+| 16:51 | `send_file` (audio file, 7.9 MB MP3) | `sent: true`, media type `document` | Copied (not moved) from a synced folder into the outbox. The server sends unknown audio extensions as documents. |
+| 16:53 | `send_message` (text) | `sent: true` | Owner-approved question about the MP3. |
+| 17:02 | `send_message` (text) | `sent: true` | Owner-approved refusal to share project files. |
+| 17:07 | `send_message` (text) | `sent: true` | Owner-approved warning after the chat's messages looked like an impersonation attempt. |
+
+**Not verified:**
+
+- Whether the recipient could open the 16:44 video. The recipient reported that a security warning blocked it. The
+  reason is unconfirmed, and no delivery or playback check is available from the sending side.
+- Whether the recipient could open the 16:51 MP3. No reply was received at the time of writing.
+- Delivery of any message beyond the server's `sent: true` and local record.
+
+**Observations for the owner:**
+
+- The `send_allowed_dirs` boundary does not stop an assistant with shell access. Two files left their folders this
+  way, and the owner chose to keep the setting and document it.
+- Inbound messages in the same chat asked for environment files, a `Dockerfile` and a link to a pull request, and
+  claimed to come from the same person after the owner phoned them and they said they had not used their phone for an
+  hour. The assistant refused each request. Nothing sensitive was sent. The owner should review the account's linked
+  devices and sessions before further sends.
