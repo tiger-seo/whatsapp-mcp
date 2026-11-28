@@ -319,7 +319,17 @@ and the revised owner and simulator tests synchronize on events.
 In the full run, `sparse_needle` and `not-present` hit the five-second search deadline (5.002 s and 5.005 s).
 The search implementation was not changed; isolated success does not establish the cause or rule out a
 regression in full-suite behavior. A comparable full-suite run on `main` is still missing. The owner accepted
-the concern for opening the PR only. Native Linux and macOS verification of the follow-up remains open before merge.
+the concern for opening the PR only. Native CI had not yet run on the follow-up at the time of review.
+
+### PR #31 CI (2026-11-28 UTC)
+
+`gh pr checks 31 --repo tiger-seo/whatsapp-mcp` exited 0. Both the
+[pull request run](https://github.com/tiger-seo/whatsapp-mcp/actions/runs/46156721002) and the
+[push run](https://github.com/tiger-seo/whatsapp-mcp/actions/runs/46156703267) for `0df3459` succeeded,
+as confirmed by `gh run view`. Each run passed seven jobs: `check`, the native Go tests on Windows,
+Linux and macOS, and the real ffmpeg tests on those three platforms. Each skipped the on-demand
+heavy store job. This verifies the follow-up in native CI; it does not explain the earlier local
+Windows timeouts, change the review verdict, or verify real-account acceptance.
 
 ### Not done
 
