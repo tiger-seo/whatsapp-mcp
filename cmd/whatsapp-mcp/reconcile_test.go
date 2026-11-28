@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -80,20 +81,36 @@ func TestShellReconcileMergesBeforeTheOwner(t *testing.T) {
 			deps = d
 			return &ownerHandle{owner: so}, nil
 		}
-		r := startIngestShell(t, "stdio", strings.NewReader(""), dir)
+		stdin, keep := io.Pipe()
+		r := &ingestShellRun{done: make(chan int, 1)}
+		lineWritten := make(chan string, 1)
+		var firstLine sync.Once
+		stderr := diagnosticTestWriter(func(p []byte) (int, error) {
+			n, err := r.stderr.Write(p)
+			if line, _, _ := strings.Cut(string(p), "\n"); strings.Contains(line, "event=lid_reconcile") {
+				firstLine.Do(func() { lineWritten <- line })
+			}
+			return n, err
+		})
+		go func() { r.done <- run([]string{"stdio", "--data-dir", dir}, stdin, &r.stdout, stderr, nil) }()
+		// Shutdown may drop ordinary diagnostics that are still queued. Keep stdin open until this one is written.
+		var line string
+		select {
+		case line = <-lineWritten:
+		case code := <-r.done:
+			_ = keep.Close()
+			newOwner = prev
+			t.Fatalf("round %d: exited %d before reconciliation was observed\n%s", round, code, r.stderr.String())
+		case <-time.After(10 * time.Second):
+		}
+		_ = keep.Close()
 		code := r.wait(t)
 		newOwner = prev
 		if code != exitOK {
 			t.Fatalf("round %d: exit %d\n%s", round, code, r.stderr.String())
 		}
-		line := ""
-		for _, l := range strings.Split(r.stderr.String(), "\n") {
-			if strings.Contains(l, "event=lid_reconcile") {
-				line = l
-			}
-		}
 		if !strings.Contains(line, want) || !strings.Contains(line, "failed=0") || !strings.Contains(line, "status=completed") {
-			t.Fatalf("round %d: lid_reconcile line %q, want %s and completed", round, line, want)
+			t.Fatalf("round %d: lid_reconcile line %q, want %s and completed\n%s", round, line, want, r.stderr.String())
 		}
 		if deps.reconcileFrom != nil {
 			t.Fatalf("round %d: a completed pass handed a cursor to the owner", round)
