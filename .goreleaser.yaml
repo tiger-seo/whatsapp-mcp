@@ -1,0 +1,40 @@
+version: 2
+project_name: whatsapp-mcp
+
+builds:
+  - main: ./cmd/whatsapp-mcp
+    binary: whatsapp-mcp
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -mod=readonly
+      - -trimpath
+    ldflags:
+      - >-
+        -s -w
+        -X github.com/tiger-seo/whatsapp-mcp/internal/buildinfo.Version={{ .Version }}
+        -X github.com/tiger-seo/whatsapp-mcp/internal/buildinfo.Commit={{ .FullCommit }}
+        -X github.com/tiger-seo/whatsapp-mcp/internal/buildinfo.Date={{ .Date }}
+    targets:
+      - windows_amd64_v1
+      - linux_amd64_v1
+      - linux_arm64
+      - darwin_amd64_v1
+      - darwin_arm64
+
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: '{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
+    files:
+      - README.md
+      - OPERATIONS.md
+
+checksum:
+  name_template: checksums.txt
+
+release:
+  # Publish manually once release acceptance is complete.
+  draft: true

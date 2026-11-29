@@ -3,6 +3,16 @@
 This guide is for the person who runs `whatsapp-mcp`. It starts with storage, the part that holds your WhatsApp
 session and your messages.
 
+## Preparing a release
+
+Run `./release.sh 0.1.0` from the repository to prepare a draft release from `origin/main`. For subsequent
+releases use `./release.sh --patch` or `./release.sh --minor` to bump the latest stable release tag on `origin`.
+Check the commit printed by the helper before confirming. The helper does not change your current branch;
+it pushes only the confirmed tag. On Windows, run it with Git Bash or `sh release.sh`.
+
+The tag triggers GitHub Actions to build the five platform archives and SHA-256 checksums. Check CI for the
+tagged commit and complete the release acceptance checks before publishing the draft on GitHub.
+
 ## Storage
 
 Everything the binary keeps lives in one SQLite file, `whatsapp.db`, in the data directory. While the process
