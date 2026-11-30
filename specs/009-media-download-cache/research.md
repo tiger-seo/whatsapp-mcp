@@ -18,6 +18,8 @@ Source inspection only, 2026-11-30. No live service, dependency change, or imple
 
 **Alternatives considered**: Parallel downloads or coalescing waiters need more admitted memory and reservation complexity; the SDK's handler middleware is too late for admission; age-based cleanup alone cannot bound disk when retention is disabled. A short per-attempt timeout alone does not bound retries or response bytes.
 
+**Review refinement**: A due maintenance batch takes the next free slot; callers are not queued and even hits may get `busy`. Confirmed-absence reconciliation remains enabled for an existing cache when age retention is off. Check logical size, cache-attributable allocation and store free-space headroom separately; the native allocation bound is a feasibility gate, not an inference from free-space measurements.
+
 ## R3. Identity, durability and native safety
 
 **Decision**: Use `internal/store`'s `MediaInfo` and a bounded embedded SQLite cache-index migration in the same database. Key names by chat/message/type; associate reusable content by type, authenticated plaintext hash and verified length. Use a private no-follow root with exclusive staging, verified open-handle identity, atomic no-replace publication and a durable ownership journal. Use the existing standard library and `x/sys` with native operations in `internal/private` where Go's generic file helpers do not guarantee the needed semantics.
@@ -25,6 +27,8 @@ Source inspection only, 2026-11-30. No live service, dependency change, or imple
 **Rationale**: Messages are keyed by `(chat_jid, id)`; LID merge does not transfer cache ownership to the surviving chat. Upserts can change metadata. Rehashing catches same-size alterations; direct path, key or CDN location changes alone do not change the identity of already verified plaintext. `internal/private/private.go` and platform files provide useful checks, but ordinary Unix `OpenFile` is not a strict owner-only check, final no-follow is not ancestor confinement, and the Windows create path does not provide the required exclusive-create guarantee. Ownership evidence must survive a crash; names alone never authorize deletion. Cache safety assumes the existing trusted private data-root boundary, not protection from the owner or a privileged process changing a pathname after return.
 
 **Alternatives considered**: A directory scan or mtime alone can't establish ownership, integrity, stable age or bounded work. Sidecar manifests add another publication boundary; unconditional rename can overwrite unrelated files. Cross-builds cannot establish native privacy, file identity, atomic publication or safe removal.
+
+**Review refinement**: Keep a positively identified old file at a fixed, charged rollback name until replacement commits. A second message change or failed database commit must not destroy the previous file. The durable journal outcome determines whether recovery restores the old file or cleans up after the committed replacement.
 
 ## R4. Tool and operator integration
 
