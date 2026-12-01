@@ -184,3 +184,56 @@ The first pass's 640–896 KiB excess over logical sizes came from NTFS growing 
 | 2026-12-01 | `GOOS=linux GOARCH=amd64` and `GOOS=darwin GOARCH=amd64` `go vet` of the network, cache and private probe packages | Exit 0 for both; compile checks only, not native runs. |
 
 Still open before `Verified`: symlink refusal (needs a privilege this account lacks; the `windows-latest` CI runner can create symlinks), and T005's native Linux and macOS runs.
+
+## Native CI Evidence
+
+`$P` is `./specs/009-media-download-cache/testdata/feasibility`. Command exit codes were captured without a pipe. The
+temporary job sets `CGO_ENABLED=0` and `GOFLAGS=-p=1` and runs `go vet $P/network $P/private $P/cache` and
+`go test -count=1 -v -timeout 20m $P/network $P/private $P/cache`. The `feasibility-009-<runner>` artifacts retain the
+environment, vet and verbose test output, and both exit codes. No probe uses a real account or a non-loopback service.
+
+| Date (UTC) | Local command | Platform / result |
+| --- | --- | --- |
+| 2026-12-01 | `go version`; `go env GOMODCACHE GOROOT CGO_ENABLED GOWORK`; `net session` | First two exit 0, Go 1.27.4, CGO off, no workspace override. `net session` exit 2, access denied. |
+| 2026-12-01 | `go vet $P/network $P/private $P/cache`, `GOOS/GOARCH` set to `windows/amd64`, `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64` | Each exit 0, with all four Unix targets repeated after the final Unix assertion changes. Unix vet is compile-time evidence only. |
+| 2026-12-01 | `go test -count=1 -v -timeout 20m $P/network`, then `$P/private`, then `$P/cache` in separate invocations | Windows/amd64, NTFS, not elevated. Three exits 0. Network: 11 top-level passes, 20 including subtests. Private: 7 top-level passes, 14 including subtests, 1 symlink subtest skipped (privilege not held). Cache: 13 top-level passes, 46 including subtests. The private and cache totals each include one no-op child entry point in the parent. |
+| 2026-12-01 | `gofmt -w` on the changed test files; `gofmt -l . $P`; `gofmt -l .`; `git diff --cached --check`; `git ls-files --eol` | Exit 0. The intermediate listing after tightening the refusal assertions found one file; after formatting the final listing was empty. No CRLF or mixed tracked worktree line endings. |
+
+The local Windows runs used the cached Go binary and offline environment described above. The allocation probe saw
+1,480 samples, peaks of 16,777,216 and 15,728,640 bytes, and a forced 32,768-byte excess after 1,081,344 bytes, with
+no stage or charge after abort. The network heap samples were 272,560 and 603,744 bytes. Startup read and maintenance
+limits are still probe-level, with an injected startup clock and synthetic contention. The native namespace test and
+the SQLite crash matrix are separate: the latter does not bind journal replay to native identity and xattrs.
+
+Counts below include subtests and no-op child entry points; the three package counts are in network/private/cache
+order. Unix hosted accounts were not root but had passwordless sudo; Windows CI ran elevated. These jobs are not
+evidence for deployment under an unprivileged account. The local Windows run supplies that evidence only for the
+cases it exercised.
+
+| Date (UTC) | Workflow run | Commit | OS / architecture / filesystem | Elevation | Vet / test exits; counts | Result and scope |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-01 | [46556124242](https://github.com/tiger-seo/whatsapp-mcp/actions/runs/46556124242) | `b958569` | Windows/amd64, NTFS | Elevated | 0 / 0; 20 / 15 / 46 passed, no skips | Symlink refusal passed as well as hard link, junction, directory, ACL and ownership refusals. Four namespace crash checkpoints. 1,480 allocation samples, peaks 16,777,216 / 15,728,640 bytes, 32,768-byte excess after 1,081,344 bytes and cleanup. |
+| 2026-12-01 | [46556124242](https://github.com/tiger-seo/whatsapp-mcp/actions/runs/46556124242) | `b958569` | Linux/amd64, ext4 | EUID 1001, passwordless sudo | 0 / 0; 20 / 13 / 46 passed, no skips | Native no-replace, xattr, refusal and four namespace crash checkpoints. 1,481 allocation samples, peaks 16,777,216 / 15,728,640 bytes, charged 32,645,120 bytes in the prototype. Forced excess and abort at 1,081,344 bytes, 32,768 bytes over reservation. |
+| 2026-12-01 | [46556124242](https://github.com/tiger-seo/whatsapp-mcp/actions/runs/46556124242) | `b958569` | macOS/arm64, APFS | EUID 501, passwordless sudo | 0 / 0; 20 / 13 / 46 passed, no skips | Native no-replace, xattr, refusal and four namespace crash checkpoints. 1,481 samples, same peaks and charge as ext4. Forced excess and abort at 1,081,344 bytes, 32,768 bytes over reservation. |
+
+The regular `check`, three `test`, and three `real ffmpeg` jobs on that push all passed; schedule/dispatch-only
+heavy tests did not run. Each native cache suite covered eight fill/removal crashes, seven replacement crashes
+and seven additional kills during recovery. Each network suite covered the three-attempt, body/header and stalled
+body bounds, interrupted streaming, authentication failures, stage reset, no-host and loopback confinement cases.
+Peak sampled incremental heap (1 byte / 15 MiB of plaintext) was 265,520 / 591,448 bytes on NTFS, 266,888 / 611,104
+on ext4, and 265,968 / 620,080 on APFS. This is not continuous peak or failed-retry heap evidence. Adapter retirement
+remains owner-deferred to T014/T018.
+
+All three allocation probes rejected the over-cap reservation before creating a stage. Unix probes allocated both
+fresh exclusive inodes before writes, checked descriptor allocation and compression indicators, verified dense data
+after writing, and did not accept pre-existing files or use clone operations. This excludes clone accounting from the
+fixture; it does not measure private versus shared APFS extents of arbitrary existing files. Samples cannot establish
+the maximum allocation inside a filesystem call, including APFS copy-on-write, or independently validate the metadata
+allowance outside `st_blocks`. The unknown-filesystem rejection exists but was not exercised by these runner volumes.
+
+The native private tests do not prove power-loss durability or race-proof Unix unlink against a concurrent writer
+with the same UID. The SQLite crash model used fixture bytes rather than native identity/marker replay. The actual
+read caps and two maintenance batches do not establish elapsed startup deadline enforcement against blocked I/O,
+native low-space/`ENOSPC` admission, or combined store WAL/headroom and cache accounting. Native runs establish the
+measured fixture controls, not every T002-T004 gate. The status stays **In progress** pending owner review of these
+gaps and the supported-filesystem policy.
