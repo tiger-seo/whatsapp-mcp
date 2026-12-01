@@ -4,6 +4,7 @@
 *.exe
 *.test
 *.out
+/vendor/
 coverage.txt
 
 # Local data and secrets
