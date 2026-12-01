@@ -221,3 +221,10 @@ request IDs while the guard may still hold them. On local Windows/amd64,
 `go test -count=50 -timeout 2m -run '^TestMCPStdioOfflineRead$' ./cmd/whatsapp-mcp` exited 0 (32.442 s).
 The original timeout did not reproduce in 35 local runs before the fix. A hosted rerun is still needed to verify
 the updated APFS fixture and Linux stdio integration together.
+
+2026-12-01 UTC: `gh run view 46735444702 --json status,conclusion,headSha,url,jobs` confirmed
+[run 46735444702](https://github.com/tiger-seo/whatsapp-mcp/actions/runs/46735444702) passed at `cee5290`.
+All three native foundation jobs exited successfully, including the updated APFS disk-full fixture.
+The regular suites and real ffmpeg jobs passed on Linux, macOS, and Windows, as did the check job.
+The scheduled heavy store job was skipped on this push. This verifies the APFS fixture and Linux stdio
+regression together on the same commit.
