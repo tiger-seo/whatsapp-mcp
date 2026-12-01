@@ -1,6 +1,8 @@
 # Feature 009 Feasibility
 
-**Status**: Blocked
+**Status**: In progress
+
+The pin move to `dc20f32` cleared the media-discovery blocker, as shown in the pin-move evidence below.
 
 ## Baseline and Probe Plan
 
@@ -63,6 +65,122 @@ This clears the media-discovery cancellation blocker for the pin on Windows/amd6
 | 2026-11-30 | `go test -v -count=1 ./internal/store -run 'TestWALStaysWithinItsLimit\|TestDisk'` | Exit 0, five existing store tests. |
 | 2026-11-30 | `go vet ./specs/009-media-download-cache/testdata/feasibility/private ./specs/009-media-download-cache/testdata/feasibility/cache` | Exit 0; private-package vet also passed targeting Linux/amd64 and macOS/arm64, without a native run. |
 
-The NTFS probe demonstrates exclusive creation, no-replace rename without changing a conflicting file, preservation of file identity and a flushed named-stream marker across rename, and removal through the opened handle. It does not prove crash durability, all adversarial substitutions or filesystem allocation bounds. Native Linux and macOS runtime evidence is outstanding.
+The NTFS probe demonstrates exclusive creation, no-replace rename without changing a conflicting file, preservation of file identity and a flushed named-stream marker across rename, and removal through the opened handle. The four later checkpoints show process-crash persistence; power-loss durability is not shown. Native Linux and macOS runtime evidence is outstanding.
 
 The SQLite prototype demonstrates transactional quota boundaries, reopening pending and replacement charges, interrupted transaction rollback and absence-only reconciliation. Allocation, time and disk-headroom limits in this prototype are modeled. Native peak allocation, crash-boundary recovery, sustained maintenance contention, and integration with the existing store's guards remain unverified. The separate store tests do not establish that integration. Neither T003 nor T004 is complete.
+
+## Windows Process Crash and Allocation Gate
+
+Base revision `7e2a881` plus the two uncommitted probe files linked below. Host: Windows 10/amd64, Go 1.27.4.
+Both new runtime probes identified the filesystem of their private temporary fixtures as NTFS. All inputs were synthetic;
+no account, CDN, or saved session was used. Linux and Darwin entries below are cross-vet only.
+
+Command notation for the table: `$P` is `./specs/009-media-download-cache/testdata/feasibility`;
+`$GO` is `/d/tmp/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.4.windows-amd64/bin/go.exe`.
+Runs using `$GO` set `CGO_ENABLED=0 GOPROXY=off GOSUMDB=off GOWORK=off GOTOOLCHAIN=local`. Each test and vet
+command ran in `sh -c` with `> /d/tmp/kilo/<log> 2>&1; code=$?; echo "exit=$code"; exit "$code"`.
+
+| Date (UTC) | Command | Log | Platform / result |
+| --- | --- | --- | --- |
+| 2026-12-01 | `CGO_ENABLED=0 GOPROXY=off GOSUMDB=off GOWORK=off go test -count=1 -timeout 30s -v $P/private` | `009-private-test.log` | Windows/amd64; exit 1 before tests. The launcher required checksum DB verification for its toolchain module. Subsequent runs invoked the cached 1.27.4 binary directly, without a module or pin change. |
+| 2026-12-01 | `$GO test -count=1 -timeout 30s -v $P/private` | `009-private-native.log` | Windows/amd64, NTFS; exit 0. Initial harness: two killed-child checkpoints (create and marker) plus two baseline tests passed. |
+| 2026-12-01 | `$GO test -count=1 -timeout 30s -v $P/private` | `009-private-crash.log` | Windows/amd64, NTFS; exit 1. Create and both baseline tests passed; marker, rename, and remove failed before a valid child checkpoint. The fixture was corrected to use the existing probe's native stream open with shared delete access alongside the open stage handle. |
+| 2026-12-01 | `$GO test -count=1 -timeout 30s -v $P/private` | `009-private-crash-rerun.log` | Windows/amd64, NTFS; exit 0. Four of four killed-child checkpoints plus two baseline tests passed (the subprocess entry point is a no-op in the parent suite). |
+| 2026-12-01 | `$GO test -count=1 -timeout 30s -v $P/cache` | `009-cache-native.log` | Windows/amd64, NTFS; exit 1. The new allocation probe failed the bound gate; all six existing SQLite/model tests and their 13 subtests passed. |
+| 2026-12-01 | `$GO test -count=3 -timeout 30s -v -run ^TestWindowsStreamAllocationCandidate$ $P/cache` | `009-cache-confirm.log` | Windows/amd64, NTFS; exit 1, all three repetitions failed the allocation candidate; all three refused a new fill in the quota prototype. |
+| 2026-12-01 | `/d/tmp/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.4.windows-amd64/bin/gofmt.exe -l . $P/cache/allocation_windows_test.go $P/private/durability_windows_test.go` | `009-gofmt.log` | Windows/amd64; exit 0, no output. |
+| 2026-12-01 | `$GO vet $P/network $P/private $P/cache` | `009-vet-native.log` | Windows/amd64; exit 0 for the three explicit packages. |
+| 2026-12-01 | `GOOS=linux GOARCH=amd64 $GO vet $P/private` | `009-vet-linux.log` | Linux/amd64 target, Windows host; exit 0, no native filesystem evidence. |
+| 2026-12-01 | `GOOS=darwin GOARCH=arm64 $GO vet $P/private` | `009-vet-darwin.log` | Darwin/arm64 target, Windows host; exit 0, no native filesystem evidence. |
+
+[Process-termination probe](testdata/feasibility/private/durability_windows_test.go): The parent killed four separate
+children at acknowledged checkpoints after create, marker write, handle-relative no-replace rename, and exact-handle
+removal. Each checkpoint followed a successful `FlushFileBuffers` on the pinned writable directory handle; stage data
+and the named stream were flushed separately before the relevant checkpoints. The parent verified the original native
+identity and expected contents/marker when present, and checked absence after removal. This demonstrates persistence
+through process termination in these fixtures, not loss of kernel caches on power failure, adversarial substitution,
+or recovery of a SQLite journal.
+
+[Allocation probe](testdata/feasibility/cache/allocation_windows_test.go): Each run took 1,478 native handle samples
+during 32 KiB writes and after flush, truncate, and rename, with a 16 MiB stage, a 15 MiB old file that moved to the
+rollback name, and two 32-byte named streams. The three confirmed peaks reported by `FileStandardInfo` were
+33,226,816, 33,161,280, and 33,423,424 bytes, respectively: 720,896, 655,360, and 917,504 bytes above the combined
+largest logical lengths, including markers. Each marker reported 32 bytes of EOF and 32 bytes of stream allocation;
+`FSCTL_GET_RETRIEVAL_POINTERS` on the stage marker returned `ERROR_HANDLE_EOF` and zero bytes of extent data. The stream
+data queries do not account for the full native ownership metadata cost or bound transient allocation inside operations.
+The sample maxima are observations, not reservations; the stream-only candidate fails the required conservative bound.
+The SQLite prototype refused a subsequent fill before stage creation with zero new charges. This does not establish
+that no alternative NTFS method can work, or that there is a production admission path. Keep cache writes disabled
+where no bound can be shown. The owner must revise or narrow the storage design before proceeding.
+
+| Control | Disposition |
+| --- | --- |
+| T002 discovery cancellation under contention | Demonstrated on the pin in the prior evidence above; not rerun. |
+| T002 encrypted digest/MAC and plaintext digest, HTTPS destination/path/TLS confinement, all attempt/time/byte/header ceilings, no fourth dial, stage reset, zero hosts, incremental live heap | **not verified**; not attempted after the allocation gate failure. |
+| T002 retirement during transfer, stop order, quiet stop and history/upload non-regression with the adapter | **not verified**; the earlier quiet-stop pass-rate is baseline evidence only. |
+| T003 private pinned root in baseline fixture, exclusive create, no-replace rename, marker and identity, exact-object removal | Demonstrated on Windows/NTFS within the baseline fixture; four native process-crash checkpoints passed. |
+| T003 links, junctions/reparse points, hard links, non-regular targets, root substitution, marker mismatch, ACL refusal with unevaluated corrective command, and missing-primitive refusal | **not verified**; not attempted after the allocation gate failure. |
+| T004 count/logical/allocation quota boundaries, pending and replacement charges, rollback, and quota recovery with age off | Demonstrated in the transaction model, including absence-only reconciliation; allocation charges are synthetic. |
+| T004 conservative native peak bound and refusal without a bound | Bound failed for the tested NTFS candidate. Refusal demonstrated in the prototype only. |
+| T004 journal replay at every transition and crash during recovery, startup 10 s/32 MiB actual reads for up to two objects, maintenance with max file and sustained competing calls | **not verified**; not attempted after the allocation gate failure. Model results are not actual budget measurements. |
+| T004 existing store 512 MiB headroom and WAL guards, integration with cache, fresh headroom and ENOSPC | Standalone store regressions already recorded above, not rerun. Cache interaction and native cache admission remain **not verified**. |
+| T005 native Linux/macOS, or a new WSL2 race run | **not verified** in this run. Native CI is out of scope; no race run was needed for this stopping probe. |
+
+## Windows Second Pass
+
+The earlier allocation failure came from the test design: it had no passing branch, treated an expected resident stream with no extents as a missing bound, and passed a hard-coded `known=false` to the quota model. The measurements above remain historical observations of the unreserved write path, not evidence against a native preallocation strategy.
+
+The second pass used Windows 10/amd64, Go 1.27.4, the same base revision and pin, private synthetic temp fixtures on NTFS, and loopback only. Command notation, offline environment and log capture are as above; `$FMT` is `gofmt.exe` beside `$GO`.
+
+| Date (UTC) | Command | Log(s) | Result |
+| --- | --- | --- | --- |
+| 2026-12-01 | `$GO test -count=3 -timeout 30s -v -run ^TestWindowsEnforcedAllocation$ $P/cache` | `009-second-allocation.log`, `009-second-allocation-read.log` | NTFS; exit 1 on both runs (3 of 3 refusals each). Zero-access volume handle: `FSCTL_GET_NTFS_VOLUME_DATA` returned `ERROR_INVALID_FUNCTION` (1). Read-access volume open: `ERROR_ACCESS_DENIED` (5). Zero stage files and quota charges in every refusal. |
+| 2026-12-01 | `$GO test -count=1 -timeout 2m -v $P/network` | `009-second-network.log`, `009-second-network-bounds.log` | Initial streaming suite exit 0. Expanded run terminated by the shell's 120 s limit; no child exit code captured. |
+| 2026-12-01 | `$GO test -count=1 -timeout 20s -v -run ^TestPinnedStreamingHeap$ $P/network` | `009-second-heap.log` | Exit 1; stack showed second fixture waiting for the first fixture's simulator lock. Subtests now close each fixture before starting the next. |
+| 2026-12-01 | `$GO test -count=1 -timeout 45s -v $P/network` | `009-second-network-final.log`, `009-second-network-confirm.log` | Exit 0 twice, nine top-level tests each. |
+| 2026-12-01 | `$GO test -count=1 -timeout 1m -v $P/private` | `009-second-private.log` | NTFS; exit 0, four process-crash checkpoints, three alias/non-regular cases, ACL and ownership refusal passed. Symlink fixture skipped: privilege not held. |
+| 2026-12-01 | `$GO test -count=1 -timeout 10m -v -run '^(TestRecoveryActualReadBudget\|TestWindowsSQLiteJournalCrashMatrix)$' $P/cache` | `009-second-journal.log` | NTFS; exit 0, but the child emitted runtime deadlock messages. This run is not credited as forced-termination evidence. Replaced the indefinite empty select with a timed wait before repeating. |
+| 2026-12-01 | `$GO test -count=1 -timeout 3m -v -skip ^TestWindowsEnforcedAllocation$ $P/cache` | `009-second-cache-final.log` | NTFS; exit 0, 8 fill/removal and 7 replacement checkpoints, 7 further kills during recovery, 5 budget cases, 2 maintenance batches, and all existing prototype tests passed. |
+| 2026-12-01 | `$GO test -count=1 -timeout 3m -v -run 'TestWALStaysWithinItsLimit\|TestDisk' ./internal/store` | `009-second-store.log` | Exit 0, five existing store guard tests. |
+| 2026-12-01 | `$GO test -count=1 -timeout 2m -v -run '^(TestRetirementOrderOfAConnectedRun\|TestQuietStopPassesAfterACleanRetirement\|TestSimulatorIngestStoresAHistoryChunkDownloadedFromTheMediaPath\|TestMediaHTTPSendUploadBound)$' ./internal/wa` | `009-second-wa.log` | Exit 0, four existing baseline tests and two upload subtests. |
+| 2026-12-01 | `$FMT -w "$P"/network/{bounds,stream}_test.go "$P"/cache/{allocation_windows,journal_crash_windows,recovery_reads,maintenance}_test.go "$P"/private/refusal_windows_test.go` | `009-second-format.log` | Exit 0. |
+| 2026-12-01 | `$FMT -w "$P"/network/bounds_test.go "$P"/cache/journal_crash_windows_test.go` | `009-second-format-final.log` | Exit 0. |
+| 2026-12-01 | `$FMT -l . $P` | `009-second-gofmt-check.log` | Exit 0, no output. |
+| 2026-12-01 | `$GO vet $P/network $P/private $P/cache` | `009-second-vet.log` | Windows/amd64 exit 0. |
+| 2026-12-01 | `GOOS=linux GOARCH=amd64 $GO vet $P/private` | `009-second-vet-linux.log` | Cross-vet exit 0. |
+| 2026-12-01 | `GOOS=darwin GOARCH=arm64 $GO vet $P/private` | `009-second-vet-darwin.log` | Cross-vet exit 0. |
+
+**Allocation:** The new probe refuses without native geometry. Its positive branch reserves cluster-rounded data plus one native MFT record and a 64 KiB margin per short directory entry to allow for index growth during rename. It calls the SQLite reservation path with known charges, uses `FileAllocationInfo` before writing, and compares handle-reported allocated bytes to the reservation at each mutation. That branch, including native overrun cleanup and the over-cap pre-create case, was not reached on this runner: no cluster or record value was available. Do not substitute guessed geometry or elevate implicitly. The owner must decide what unprivileged geometry source or write-disable policy to use, and whether T018 allows explicit `FileAllocationInfo` while forbidding the pin's implicit `*os.File` preallocation.
+
+**Network:** The pinned API accepted valid media and rejected independently corrupted encrypted digest, MAC, and plaintext digest. No hosts returned nil with zero dials and an empty stage; a caller needs positive transfer evidence. Fixture certificates name the requested hosts and test DNS names map only to the loopback listener. The attachment probe refused scheme, port, unknown and suffix-confused hosts, wrong path, Host mismatch and credentials before dial. It rejected gzip, redirect, and oversized headers without following a redirect or using the configured proxy. It exercised the 64 KiB configured header limit with an over-limit fixture, not an exact-boundary header pair. Chunked bodies stopped at 16,777,216 bytes per attempt, totaling 50,331,648 bytes, with three actual GETs/dials and no fourth. A separate host switch and retry produced actual body counts `[1024 0 58]` and stage lengths before reset `[0 1024 0]`, ending with authenticated plaintext. The 10 s configured stalled-body timeout returned after 10.0008339 s on the confirming run. GC-baselined, 1 ms sampled incremental process `HeapAlloc` peaked at 269,928 bytes for 1 byte of plaintext and 626,496 bytes for 15 MiB, below the 8 MiB threshold for those samples. This is not continuous peak or failed-retry heap coverage. Transfer cancellation passed; production stop order, quiet stop, history and upload passed separately as baseline regressions. Attachment retirement through the production owner was not attempted because the feature adapter is not present and modifying production is out of scope.
+
+**Private storage:** Hard links, a junction reparse point, and a directory in place of a file were refused with the target content unchanged. A temporary Everyone-read ACL produced the existing quoted `icacls` remediation and was still refused on recheck; the command was not run. The probe refused missing and wrong marker streams and a substituted root, with both targets preserved. These ownership refusal cases do not demonstrate race-safe integration with mutation. The native symlink case could not be created, and actual unsupported marker primitives were not exercised apart from the missing-marker and unavailable-allocation checks.
+
+**Cache:** Killed-child SQLite cases include reservation, creation before ownership is journaled, staged/verified, rename, ready, removing and removed, plus replacement on both sides of commit and a second interruption during recovery. Charges survived interruption; the model retained an unexplained stage and restored the appropriate old/new content. It uses synthetic byte identity, not native protected marker/handle-relative replay. Budget tests read 33,554,432 real bytes from two objects, checked byte and object boundaries and used injected time for the 10 s deadline; actual blocked I/O and elapsed deadline overruns were not demonstrated. Eight contenders made 321,024 simulated admission attempts (319,950 busy) while maintenance advanced across two batches reading 15,728,640 and 2,097,152 bytes. This is probe-level scheduling, not production cadence or admission integration. Retention-off quota and store 512 MiB headroom/WAL guards passed independently; joint cache/store enforcement remains untested.
+
+## Allocation Probe Fix and Owner Decisions
+
+The second pass read NTFS geometry by opening the volume device (`\?\Volume{…}`), which needs administrator rights, so the probe stopped before its positive path. NTFS answers `FSCTL_GET_NTFS_VOLUME_DATA` on any open handle on the volume. The probe now sends it through the handle it already holds to the private cache directory. In a separate scratch check from a non-elevated shell (`net session` exit 2), a directory handle opened with no access rights returned cluster 4096 and file record 1024 on both `C:` and `D:`, and `GetDiskFreeSpaceW` agreed on the cluster size. A new test, `TestWindowsAllocationOverrunAborts`, writes past a deliberately small reservation; it fails if the per-write check does not see the excess.
+
+| Date (UTC) | Command (`CGO_ENABLED=0`, Windows/amd64, NTFS, not elevated) | Result |
+| --- | --- | --- |
+| 2026-12-01 | `go vet ./specs/009-media-download-cache/testdata/feasibility/cache`; `gofmt -l specs/` | Exit 0; gofmt printed nothing. |
+| 2026-12-01 | `go test -count=3 -timeout 3m -v -run '^TestWindows(EnforcedAllocation\|AllocationOverrunAborts)$' ./specs/009-media-download-cache/testdata/feasibility/cache` | Exit 0, both tests passed in all three runs. Enforced reservation: 1,480 samples over write, overwrite, truncate, both no-replace renames and rollback removal; allocation peaked exactly at the reservations (16,777,216 stage, 15,728,640 rollback) and never above. Total charge 32,638,976 bytes (cluster-rounded data, one 1,024-byte record and a 65,536-byte directory margin per object), within the 2 GiB cap; an over-cap reservation was denied before any file was created. Overrun: with a 1,048,576-byte reservation the check saw a 32,768-byte excess after 1,081,344 bytes written, one chunk past the reservation; the aborted fill left no stage and no charge. |
+| 2026-12-01 | `go test -count=1 -timeout 5m ./specs/009-media-download-cache/testdata/feasibility/cache` | Exit 0, whole package. |
+
+The first pass's 640–896 KiB excess over logical sizes came from NTFS growing the files on its own; with the allocation set before writing, no sample exceeded it. Sampling still cannot see inside a single native call, which is why production checks after every write and aborts on excess. The overrun's 32 KiB excess fits within the per-object margin, but only one overrun size was exercised. This is NTFS on Windows only; Linux and macOS need their own explicit-allocation evidence in T005.
+
+**Owner decisions (2026-12-01):**
+
+1. Production may set the stage allocation explicitly (`FileAllocationInfo` on Windows, or the platform's equivalent), check the allocated size after every write and abort on excess. It must not rely on implicit growth, sparse files or compression. T018 in `tasks.md` now says so.
+2. End-to-end retirement of an attachment transfer (session retirement during a real download, with stop order and the quiet-stop check) needs the production adapter, so it is deferred to the implementation tests T014 and T018 and is not a feasibility item. Feasibility covers it with the active-transfer cancellation probe and the existing retirement, quiet-stop, history and upload regressions recorded above.
+
+**Response-header boundary:** `TestAttachmentProbeHeaderBoundary` has the loopback handler write the raw HTTP/1.1 response itself, so the header block (status line through the blank line ending the headers) has an exact size. Go's `MaxResponseHeaderBytes` counts those bytes as read from the connection; a body byte read ahead in the same read would also count, which can only refuse earlier.
+
+| Date (UTC) | Command (`CGO_ENABLED=0`, Windows/amd64) | Result |
+| --- | --- | --- |
+| 2026-12-01 | `go test -count=3 -timeout 2m -v -run '^TestAttachmentProbeHeaderBoundary$' ./specs/009-media-download-cache/testdata/feasibility/network` | Exit 0 in all three runs: a 65,536-byte header block was accepted and a 65,537-byte block refused with `server response headers exceeded`, each with one dial and one GET. |
+| 2026-12-01 | `go test -count=1 -timeout 3m ./specs/009-media-download-cache/testdata/feasibility/network` | Exit 0, whole package. |
+| 2026-12-01 | `GOOS=linux GOARCH=amd64` and `GOOS=darwin GOARCH=amd64` `go vet` of the network, cache and private probe packages | Exit 0 for both; compile checks only, not native runs. |
+
+Still open before `Verified`: symlink refusal (needs a privilege this account lacks; the `windows-latest` CI runner can create symlinks), and T005's native Linux and macOS runs.
