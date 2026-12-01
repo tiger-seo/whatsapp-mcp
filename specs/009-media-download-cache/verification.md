@@ -172,3 +172,18 @@ The mount and account setup scripts refuse local execution and clean up their fi
 
 The new matrix has not run. Retain the hosted run ID, tested commit, per-platform outputs, and any remaining
 limitations here before marking T009, T011 or T012 complete. No real account or local host disk was modified.
+
+### First Hosted Foundation Run
+
+2026-12-01 UTC, [run 46699210375](https://github.com/tiger-seo/whatsapp-mcp/actions/runs/46699210375),
+commit `faf1e6a`, Go 1.27.4, `CGO_ENABLED=0`. Overall result: failure. All fixtures were synthetic.
+
+| Native fixture | Command and result |
+| --- | --- |
+| Linux/amd64, ext4 | `media.test -test.count=1 -test.timeout=5m -test.v -test.run '^(TestCache\|TestDownloadCache)'` exited 0. All nine killed-process cases passed; the blocked-I/O deadline test passed in 2.04 s. Private-file lifecycle and WAL pressure also passed. The separate unrelated-UID invocation exited 1 at ancestor validation before it launched the child. |
+| Darwin/arm64, APFS | Same commands and results; nine replay cases passed and the blocked-I/O test passed in 2.01 s. Private-file lifecycle and WAL pressure passed. The unrelated-UID invocation exited 1 at ancestor validation. |
+| Windows/amd64, NTFS recovery fixture | `go test -count=1 -timeout 5m -v -run '^(TestCache\|TestDownloadCache)' ./internal/private ./internal/media` exited 1. The media package passed all nine replay cases and the blocked-I/O test (2.12 s), but the private package failed root-binding checks. The separate ordinary Windows job explicitly reported ReFS at its hardcoded `D:\wa-tmp` path. |
+
+This closes T012. Real `ENOSPC` did not run on any platform. Unrelated-user access denial remains unverified.
+The corrected fixtures give the Unix privileged test root-owned ancestors and select direct NTFS temporary paths on
+Windows without changing the product's filesystem checks. T009 and T011 remain open pending the hosted rerun.
