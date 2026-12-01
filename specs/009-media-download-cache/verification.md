@@ -187,3 +187,19 @@ commit `faf1e6a`, Go 1.27.4, `CGO_ENABLED=0`. Overall result: failure. All fixtu
 This closes T012. Real `ENOSPC` did not run on any platform. Unrelated-user access denial remains unverified.
 The corrected fixtures give the Unix privileged test root-owned ancestors and select direct NTFS temporary paths on
 Windows without changing the product's filesystem checks. T009 and T011 remain open pending the hosted rerun.
+
+### Hosted Foundation Rerun
+
+2026-12-01 UTC, [run 46722040536](https://github.com/tiger-seo/whatsapp-mcp/actions/runs/46722040536),
+commit `f14314e`, Go 1.27.4, `CGO_ENABLED=0`. The native Linux and macOS jobs exited 0; the Windows job exited 1.
+
+| Native fixture | Result |
+| --- | --- |
+| Linux/amd64, ext4 | `TestCacheUnixDeniesUnrelatedIdentity` and `TestDownloadCacheRealDiskFull` passed. Native allocation returned `ENOSPC` with 8,388,608 bytes available. |
+| Darwin/arm64, APFS | The same two tests passed. Native allocation returned `ENOSPC` with 8,396,800 bytes available. |
+| Windows/amd64, NTFS | Native lifecycle and journal replay passed. `TestCacheWindowsCreatedACL` failed in both the focused job and the full Windows suite because the elevated runner's root and stage were owned by built-in Administrators. The focused job stopped before the unrelated-account and disk-full fixtures. |
+
+Locally on Windows/amd64 with `CGO_ENABLED=0`, `go test -count=1 -v -run '^TestCache' ./internal/private`
+exited 0 after updating the ACL test to recognize built-in Administrators ownership. Five top-level tests passed;
+one skipped because the unrelated-account fixture was not available. The test still checks the exact access
+allowlist for both the root and stage. The elevated runner case and remaining Windows fixtures need a hosted rerun.

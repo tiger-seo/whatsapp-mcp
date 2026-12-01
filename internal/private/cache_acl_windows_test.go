@@ -48,7 +48,8 @@ func TestCacheWindowsCreatedACL(t *testing.T) {
 				t.Fatal(err)
 			}
 			owner, _, err := sd.Owner()
-			if err != nil || !owner.Equals(trusted.user) {
+			// Elevated tokens can default to the built-in Administrators group.
+			if err != nil || owner == nil || (!owner.Equals(trusted.user) && !owner.Equals(trusted.admins)) {
 				t.Fatalf("unexpected owner: %v, %v", owner, err)
 			}
 			control, _, err := sd.Control()
