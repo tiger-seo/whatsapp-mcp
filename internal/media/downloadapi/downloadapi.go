@@ -4,6 +4,7 @@ package downloadapi
 import (
 	"context"
 	"io"
+	"io/fs"
 )
 
 // Code is a safe, stable classification of an unsuccessful download.
@@ -44,7 +45,10 @@ type Source struct {
 // owns the handle and bounds all operations on it.
 type Stage interface {
 	io.ReadWriteSeeker
+	io.ReaderAt
+	io.WriterAt
 	Truncate(int64) error
+	Stat() (fs.FileInfo, error)
 	Reset() error
 }
 
