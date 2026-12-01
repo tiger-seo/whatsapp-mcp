@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -377,12 +378,13 @@ func checkStdioDiscovery(t *testing.T, p *stdioPeer, init json.RawMessage) {
 		}
 		delete(want, tool.Name)
 	}
-	for _, tc := range []struct{ request, message string }{
+	for i, tc := range []struct{ request, message string }{
 		{`"method":"tools/call","params":{"name":"get_login_status","arguments":{"approval":"synthetic-secret"}}`, "request failed"},
 		{`"method":"tools/call","params":{"name":"get_pairing_qr","arguments":{"approval":"synthetic-secret"}}`, "request failed"},
 		{`"method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true}}`, "method not found"},
 	} {
-		p.send(t, `{"jsonrpc":"2.0","id":11,`+tc.request+`}`)
+		id := 11 + 2*i
+		p.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,%s}`, id, tc.request))
 		var denied struct {
 			JSONRPC string
 			ID      int
@@ -393,12 +395,12 @@ func checkStdioDiscovery(t *testing.T, p *stdioPeer, init json.RawMessage) {
 			Result json.RawMessage
 		}
 		line := awaitStdio(t, p.frames, "protocol refusal")
-		if err := json.Unmarshal(line, &denied); err != nil || denied.JSONRPC != "2.0" || denied.ID != 11 || denied.Error.Code == 0 ||
+		if err := json.Unmarshal(line, &denied); err != nil || denied.JSONRPC != "2.0" || denied.ID != id || denied.Error.Code == 0 ||
 			denied.Error.Message != tc.message || len(denied.Result) != 0 || bytes.Contains(line, []byte("synthetic-secret")) {
 			t.Fatalf("expected sanitized refusal: %s (%v)", line, err)
 		}
-		p.send(t, `{"jsonrpc":"2.0","id":12,"method":"ping","params":{}}`)
-		p.reply(t, 12)
+		p.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"ping","params":{}}`, id+1))
+		p.reply(t, id+1)
 	}
 }
 
