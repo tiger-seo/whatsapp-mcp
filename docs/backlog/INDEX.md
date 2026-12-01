@@ -24,5 +24,6 @@ changes.
 | [`send_allowed_dirs` does not bind an agent that can reach the file system](008-send-dirs-allowlist-not-a-boundary.md) | 2026-11-28 | Owner decision recorded: keep the setting and document its limits | Before the first release that offers sending |
 | [The offline stdio read test does not retry a `busy` reply](008-stdio-offline-read-busy.md) | 2026-12-01 | Open; reproduced, test gap | Next failure, a change to tool admission, or before the first release |
 | [A burst of refused calls can overflow the diagnostics queue and close the session](008-rapid-send-diagnostic-overflow.md) | 2026-12-01 | Open; likely cause reproduced, decision pending | Next failure, a session closing after refused calls, or before the first release that offers sending |
+| [The send audit test counts the records of its own `busy` retries](008-send-audit-count-busy-retry.md) | 2026-12-01 | Closed 2026-12-01; test fixed in `78fb562` | – |
 | [The per-contact memory test fails on a 50 ms limit in ordinary CI](008-per-contact-listing-time-limit.md) | 2026-12-01 | Open; cause not identified | Next failure, or before a release |
 | [The real write-ahead log drain test races the reader's deadline](009-wal-drain-test-deadline-race.md) | 2026-12-01 | Open; reproduced, test race | Next failure, a change to the read deadline or log guard, or before the first release |
