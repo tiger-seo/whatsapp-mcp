@@ -23,7 +23,7 @@ description: "Implementation tasks for Media Download and Cache"
   go vet ./specs/009-media-download-cache/testdata/feasibility/network ./specs/009-media-download-cache/testdata/feasibility/private ./specs/009-media-download-cache/testdata/feasibility/cache
   ```
 
-- [ ] T006 Create the `Owner reviews` table in `specs/009-media-download-cache/verification.md`, authorize `.claude/agents/owner-judge.md` in design mode on the committed feature directory (including all revised artifacts, harness sources, and verified feasibility), and record date, reviewed commit, verdict and owner decision. Do not use uncommitted artifacts as the reviewed baseline. Confirm `.claude/hooks/owner-review-gate.sh` accepts only a current design `PASS` covering this evidence; `BLOCK`, stale evidence, or a scoped `CONCERNS` does not clear this gate.
+- [X] T006 Create the `Owner reviews` table in `specs/009-media-download-cache/verification.md`, authorize `.claude/agents/owner-judge.md` in design mode on the committed feature directory (including all revised artifacts, harness sources, and verified feasibility), and record date, reviewed commit, verdict and owner decision. Do not use uncommitted artifacts as the reviewed baseline. Confirm `.claude/hooks/owner-review-gate.sh` accepts only a current design `PASS` covering this evidence; `BLOCK`, stale evidence, or a scoped `CONCERNS` does not clear this gate.
 
 ## Phase 2: Foundational Prerequisites
 
