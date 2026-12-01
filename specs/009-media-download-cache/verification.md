@@ -60,3 +60,20 @@ this host. The required native marker-failure and access-control matrix is incom
 the real ENOSPC and combined WAL-pressure checks have not run. Crash recovery and all end-to-end download,
 reuse and retention checks are not verified. No MCP download handler is registered. Code review and
 separately authorized real-account acceptance have not run.
+
+### Review regression checks
+
+2026-12-01 UTC, Windows/amd64, Go 1.27.4, working tree based on `b5ba915`, `CGO_ENABLED=0`.
+
+| Command | Result |
+| --- | --- |
+| `go test ./... -count=1 -timeout 30m` | Passed. All 11 packages with runnable tests passed, and `downloadapi` compiled the assertion against the pinned Whatsmeow file interface. The store package took 403.186 s. |
+| `go vet ./...` | Exit 0. |
+| `gofmt -l .` and `git diff --check` | Exit 0; no output from either. |
+
+The full run covers the schema-version diagnostic and lock release, a stage allocation overrun still
+within the aggregate peak, NTFS reserve refusal on wrong proof or smaller-than-EOF allocation, and
+listing continuation past an invalid row at the batch boundary. The joint disk and SQLite reservation
+helper is exercised by a test but is not wired into a download. T012/T029 still need to handle cleanup
+when the existing SQLite disk guard refuses journal writes. Real `ENOSPC` and combined WAL-pressure
+checks remain unverified.
