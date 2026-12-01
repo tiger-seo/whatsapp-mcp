@@ -27,7 +27,12 @@ func TestCacheNTFSObjectLifecycle(t *testing.T) {
 		t.Fatal("exclusive stage creation replaced an existing object")
 	}
 	cluster, _ := r.AllocationGeometry()
-	if err := r.ReserveCacheFile(stage, 2*cluster); err != nil {
+	wrong := proof
+	wrong[79] ^= 1
+	if err := r.ReserveCacheFile(stage, wrong, 2*cluster); !errors.Is(err, errCacheObject) {
+		t.Fatalf("reservation accepted wrong proof: %v", err)
+	}
+	if err := r.ReserveCacheFile(stage, proof, 2*cluster); err != nil {
 		t.Fatal(err)
 	}
 	if bytes, err := r.CacheFileAllocation(stage); err != nil || bytes != 2*cluster {
@@ -35,6 +40,15 @@ func TestCacheNTFSObjectLifecycle(t *testing.T) {
 	}
 	if _, err := stage.WriteString("synthetic attachment"); err != nil {
 		t.Fatal(err)
+	}
+	if err := stage.Truncate(cluster + 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ReserveCacheFile(stage, proof, cluster); !errors.Is(err, errCacheObject) {
+		t.Fatalf("reservation accepted an allocation below EOF: %v", err)
+	}
+	if info, err := stage.Stat(); err != nil || info.Size() != cluster+1 {
+		t.Fatalf("refused reservation changed EOF: %v, %v", info, err)
 	}
 	const final = "0000000000000000000000000000000000000000000000000000000000000000.bin"
 	finalPath := filepath.Join(path, final)
@@ -53,8 +67,6 @@ func TestCacheNTFSObjectLifecycle(t *testing.T) {
 	if err := r.MoveCacheFile(stage, CacheStageName, final, proof); err != nil {
 		t.Fatal(err)
 	}
-	wrong := proof
-	wrong[79] ^= 1
 	if err := r.RemoveCacheFile(stage, final, wrong); err == nil {
 		t.Fatal("removed object with wrong marker")
 	}

@@ -230,15 +230,20 @@ func (r *CacheRoot) RemoveCacheFile(f *os.File, name string, proof [80]byte) err
 }
 
 // ReserveCacheFile requests explicit, cluster-rounded NTFS allocation.
-func (r *CacheRoot) ReserveCacheFile(f *os.File, size int64) error {
+func (r *CacheRoot) ReserveCacheFile(f *os.File, proof [80]byte, size int64) error {
 	if r.cluster <= 0 || size <= 0 || size > 16<<20 || size%r.cluster != 0 {
 		return ErrCacheUnsupported
 	}
-	if _, err := r.checkCacheHandle(f); err != nil {
+	if err := r.verifyCacheFile(f, CacheStageName, proof); err != nil {
 		return err
 	}
-	if err := r.CheckBinding(); err != nil {
+	info, err := f.Stat()
+	if err != nil {
 		return err
+	}
+	// FileAllocationInfo truncates the file if its EOF exceeds the new allocation.
+	if size < info.Size() {
+		return errCacheObject
 	}
 	if err := windows.SetFileInformationByHandle(windows.Handle(f.Fd()), windows.FileAllocationInfo, (*byte)(unsafe.Pointer(&size)), 8); err != nil {
 		return err
