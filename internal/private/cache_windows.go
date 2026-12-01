@@ -64,6 +64,10 @@ func (r *CacheRoot) checkCacheHandle(f *os.File) (FileID, error) {
 // CreateCacheStage creates only the fixed stage name. On an uncertain failure,
 // it leaves the object for recovery rather than inferring authority from its name.
 func (r *CacheRoot) CreateCacheStage() (*os.File, [80]byte, error) {
+	return r.createCacheStage(r.openRelative)
+}
+
+func (r *CacheRoot) createCacheStage(openMarker func(string, uint32, uint32) (*os.File, error)) (*os.File, [80]byte, error) {
 	var marker [32]byte
 	if _, err := rand.Read(marker[:]); err != nil {
 		return nil, [80]byte{}, err
@@ -75,7 +79,7 @@ func (r *CacheRoot) CreateCacheStage() (*os.File, [80]byte, error) {
 	if err != nil {
 		return nil, [80]byte{}, fmt.Errorf("create cache stage: %w", err)
 	}
-	proof, err := r.markCacheStage(f, marker)
+	proof, err := r.markCacheStage(f, marker, openMarker)
 	if err != nil {
 		f.Close()
 		return nil, [80]byte{}, err
@@ -83,12 +87,12 @@ func (r *CacheRoot) CreateCacheStage() (*os.File, [80]byte, error) {
 	return f, proof, nil
 }
 
-func (r *CacheRoot) markCacheStage(f *os.File, marker [32]byte) ([80]byte, error) {
+func (r *CacheRoot) markCacheStage(f *os.File, marker [32]byte, openMarker func(string, uint32, uint32) (*os.File, error)) ([80]byte, error) {
 	id, err := r.checkCacheHandle(f)
 	if err != nil {
 		return [80]byte{}, fmt.Errorf("check cache stage: %w", err)
 	}
-	m, err := r.openRelative(CacheStageName+cacheStream, windows.FILE_GENERIC_READ|windows.FILE_GENERIC_WRITE, windows.FILE_CREATE)
+	m, err := openMarker(CacheStageName+cacheStream, windows.FILE_GENERIC_READ|windows.FILE_GENERIC_WRITE, windows.FILE_CREATE)
 	if err != nil {
 		return [80]byte{}, fmt.Errorf("create cache marker: %w", err)
 	}
@@ -128,7 +132,7 @@ func (r *CacheRoot) OpenCacheFile(name string, proof [80]byte, mutate bool) (*os
 		return nil, errCacheObject
 	}
 	if err := r.CheckBinding(); err != nil {
-		return nil, err
+		return nil, cacheBindingError(err)
 	}
 	access := uint32(windows.FILE_GENERIC_READ)
 	if mutate {
@@ -136,6 +140,9 @@ func (r *CacheRoot) OpenCacheFile(name string, proof [80]byte, mutate bool) (*os
 	}
 	f, err := r.openRelative(name, access, windows.FILE_OPEN)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) && r.CheckBinding() != nil {
+			return nil, errCacheObject
+		}
 		return nil, err
 	}
 	if err := r.verifyCacheFile(f, name, proof); err != nil {
@@ -150,7 +157,7 @@ func (r *CacheRoot) verifyCacheFile(f *os.File, name string, proof [80]byte) err
 		return errCacheObject
 	}
 	if err := r.CheckBinding(); err != nil {
-		return err
+		return cacheBindingError(err)
 	}
 	id, err := r.checkCacheHandle(f)
 	if err != nil {
@@ -174,6 +181,11 @@ func (r *CacheRoot) verifyCacheFile(f *os.File, name string, proof [80]byte) err
 		return errCacheObject
 	}
 	return nil
+}
+
+// CheckCacheFile checks identity, ownership and name binding on the held handle.
+func (r *CacheRoot) CheckCacheFile(f *os.File, name string, proof [80]byte) error {
+	return r.verifyCacheFile(f, name, proof)
 }
 
 // MoveCacheFile publishes by handle without replacing any existing name.

@@ -37,6 +37,14 @@ func cacheEvidence(root, file FileID, marker [32]byte) (proof [80]byte) {
 
 var errCacheObject = errors.New("cache object identity or binding could not be verified")
 
+// A missing root is not proof that a name in the pinned directory is absent.
+func cacheBindingError(err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return errCacheObject
+	}
+	return err
+}
+
 // ErrCacheUnsupported means the platform or filesystem cannot safely host the cache.
 var ErrCacheUnsupported = errors.New("cache filesystem or native operation is unsupported")
 
@@ -68,3 +76,11 @@ func (r *CacheRoot) AllocationGeometry() (cluster, record int64) { return r.clus
 
 // CheckBinding verifies that the configured path still names the pinned private directory.
 func (r *CacheRoot) CheckBinding() error { return checkCacheBinding(r) }
+
+// SyncCacheDirectory makes prior namespace changes durable before releasing charges.
+func (r *CacheRoot) SyncCacheDirectory() error {
+	if err := r.CheckBinding(); err != nil {
+		return cacheBindingError(err)
+	}
+	return r.file.Sync()
+}

@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestCacheNTFSObjectLifecycle(t *testing.T) {
@@ -87,6 +89,85 @@ func TestCacheNTFSObjectLifecycle(t *testing.T) {
 	}
 	if _, err := os.Stat(finalPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("removed file still present: %v", err)
+	}
+}
+
+func TestCacheWindowsRefusals(t *testing.T) {
+	parent := privateTemp(t)
+	path := filepath.Join(parent, "cache")
+	if err := MkdirAll(path); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(parent, "alias")
+	cmdLine(t, `mklink /J "`+alias+`" "`+path+`"`)
+	if r, err := OpenCacheRoot(alias); err == nil {
+		r.Close()
+		t.Fatal("accepted junction")
+	}
+	grantUsers(t, path, "R")
+	if r, err := OpenCacheRoot(path); err == nil {
+		r.Close()
+		t.Fatal("accepted unsafe directory ACL")
+	} else {
+		// A second refusal proves the first call did not repair the ACL.
+		if r, err := OpenCacheRoot(path); err == nil {
+			r.Close()
+			t.Fatal("refusal changed ACL")
+		}
+		cmdLine(t, fixOf(t, err))
+	}
+	r, err := OpenCacheRoot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	f, proof, err := r.createCacheStage(func(string, uint32, uint32) (*os.File, error) {
+		return nil, windows.ERROR_NOT_SUPPORTED
+	})
+	if f != nil || proof != [80]byte{} || !errors.Is(err, windows.ERROR_NOT_SUPPORTED) {
+		t.Fatalf("unsupported marker returned ownership: %v", err)
+	}
+	stage := filepath.Join(path, CacheStageName)
+	if f, err := r.OpenCacheFile(CacheStageName, proof, true); f != nil || err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unmarked stage accepted or reported absent: %v", err)
+	}
+	if err := os.Remove(stage); err != nil {
+		t.Fatal(err)
+	}
+	f, proof, err = r.CreateCacheStage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("owned"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(path, "hardlink")
+	if err := os.Link(stage, link); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := r.OpenCacheFile(CacheStageName, proof, true); f != nil || err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("hard-linked stage accepted or reported absent: %v", err)
+	}
+	if got, err := os.ReadFile(link); err != nil || string(got) != "owned" {
+		t.Fatalf("hard-linked object changed: %q, %v", got, err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	grantUsers(t, stage, "R")
+	if f, err := r.OpenCacheFile(CacheStageName, proof, true); f != nil || err == nil {
+		t.Fatalf("accepted unsafe stage ACL: %v", err)
+	} else {
+		cmdLine(t, fixOf(t, err))
+	}
+	if err := MkdirAll(filepath.Join(path, CacheRollbackName)); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := r.OpenCacheFile(CacheRollbackName, proof, true); f != nil || err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("directory accepted or reported absent: %v", err)
 	}
 }
 
