@@ -125,3 +125,11 @@ T012 uses the storage/private primitives from T008-T009 and shared admission fro
 1. Complete the synthetic feasibility and owner design gates, then the shared foundation. Do not run `/speckit-implement` while either gate is open.
 2. Deliver and validate US1 as the synthetic MVP: opt-in, four supported attachment kinds, private verified publication and gated failures. This checkpoint is not release approval.
 3. Add and independently validate US2 offline reuse and US3 bounded optional retention in order. Complete cross-cutting evidence and reviews; a real-account action always requires separate authorization.
+
+## Current state: Foundation handoff
+
+T009, T011 and T012 have implementation and automated coverage; their checkboxes remain open for the native acceptance gaps in [verification.md](verification.md#journal-recovery-and-combined-quota-follow-up). The journal is not wired into the CLI until T021.
+
+- **T018/T019:** Pass the same cluster-rounded size to the cache reservation and the native stage allocation. Do not derive separate stage limits for admission, allocation and retry resets.
+- **T012/T019:** After a commit returns an unknown outcome, read the durable journal to check for a leftover reservation row before cleanup or retry. Do not infer absence or delete a candidate file from the commit error alone.
+- **T012/T029:** The low-disk guard blocks the cleanup journal's SQLite writes too. Preserve recoverable journal state and charges on refusal, do not report a successful cleanup, and retry only under the applicable bounded recovery or maintenance policy. Do not bypass the store guard.

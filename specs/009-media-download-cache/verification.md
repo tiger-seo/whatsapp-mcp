@@ -77,3 +77,53 @@ listing continuation past an invalid row at the batch boundary. The joint disk a
 helper is exercised by a test but is not wired into a download. T012/T029 still need to handle cleanup
 when the existing SQLite disk guard refuses journal writes. Real `ENOSPC` and combined WAL-pressure
 checks remain unverified.
+
+### Native filesystem and disk pressure follow-up
+
+2026-12-01 UTC, working tree based on `a896dac`, Go 1.27.4, `CGO_ENABLED=0`. All fixtures were synthetic.
+
+| Check | Result |
+| --- | --- |
+| Windows/amd64 NTFS: `go test -count=1 -v -run '^TestCache' ./internal/private` | Exit 0; four tests. The new refusals cover a junction, unsafe ACLs without automatic repair, an injected unsupported marker primitive, a hard link and a directory at a file name. Windows symlink creation still requires an unavailable privilege; junction refusal did run. A separate unrelated identity was not used. |
+| WSL2 Linux/amd64 with `TMPDIR=/var/tmp` on ext4: `go test -count=1 -v -run '^TestCache' ./internal/private` | Exit 0; two tests. Covers ext4 lifecycle, retry allocation, no-replace and marker checks, mode, alias and root substitution refusals, and tmpfs refusal within WSL2. The ext2/ext3 mount-record cases are synthetic. This is not native Linux evidence. |
+| Windows cross-compiling for Darwin/amd64: `go test -exec true -run '^$' ./internal/private ./internal/media` | Exit 0; both test packages compiled. APFS behavior was not exercised. |
+| Windows: `go test ./... -count=1 -timeout 30m` | Exit 0; all packages passed. The store package took 438.101 s. The opt-in real disk-full test was skipped because no isolated volume was supplied. |
+| Windows: `go vet ./...`, `gofmt -l .`, `git diff --check` | Exit 0; no diagnostics or formatting differences. |
+
+The combined pressure test pinned a real 68,503,272-byte SQLite WAL, verified that tool reads were refused and
+the committed cache charge remained intact, and exercised low-headroom refusal and resumed writes using simulated
+free-space and stage-allocation values. It does not establish aggregate cache quota boundaries under WAL pressure.
+
+To exercise actual disk-full independently of WAL pressure, set `WA_CACHE_DISKFULL_PARENT` to an absolute, trusted
+directory on an owner-prepared disposable NTFS, ext4 or APFS volume no larger than 512 MiB with at least 1 MiB but
+less than 16 MiB available. Run `go test -count=1 -v -run '^TestDownloadCacheRealDiskFull$' ./internal/media`.
+The test creates a private temporary directory, checks that measured low space prevents a reservation and stage,
+then separately attempts one native 16 MiB allocation to capture the disk-full result. It does not provision or fill
+a volume. No real disk-full run was performed on any platform.
+
+T009 and T011 remain unchecked. Native Linux and macOS refusal/permission evidence and unrelated-identity access
+checks are outstanding, along with real disk-full evidence. Non-default ext4 allocation geometry (such as bigalloc)
+was not exercised. T012 has not started; see the [foundation handoff](tasks.md#current-state-foundation-handoff).
+
+### Journal recovery and combined quota follow-up
+
+2026-12-01 UTC, working tree based on `a896dac`, Go 1.27.4, `CGO_ENABLED=0`. All fixtures were synthetic.
+
+| Check | Result |
+| --- | --- |
+| Windows/amd64 on NTFS: `go test ./... -count=1 -timeout 30m` | Exit 0. All packages passed; the store package took 437.608 s. Recovery exercised native identity and ownership markers through nine killed-process checkpoints, six replacement replay cases, ambiguous reservation commit, simulated journal-write refusal under low disk, actual-byte budget boundaries and a blocked I/O call that retained the slot past the deadline. The native disk-full fixture was not configured. |
+| Windows/amd64 on NTFS: `go test -count=1 -v -run '^TestCache' ./internal/private` | Exit 0; five top-level tests. Includes inspection of the pinned root and native stage security descriptors under a parent granting Users read access. It is not an attempted open by another Windows identity. |
+| WSL2 Linux/amd64 ext4 with `TMPDIR=/var/tmp`: `go test -count=1 -v -run '^Test(Cache\|DownloadCache)' ./internal/private ./internal/media` | Exit 0; four private tests and eleven runnable media tests including the crash child entry point. Real disk-full skipped. This run includes refusal of nonprivate roots and writable ancestors without permission changes, journal replay and a real 68,589,792-byte pinned SQLite WAL. It is not native Linux evidence. |
+| Windows cross-compiling for Darwin/amd64: `go test -exec true -run '^$' ./internal/private ./internal/media` | Exit 0; compiled only. |
+| Windows: `go vet ./...`, `gofmt -l .`, `git diff --check` | Exit 0; no diagnostics or formatting differences. |
+
+Under pinned WAL pressure, cache admission retained both charges, accepted exact aggregate allocation and free-space
+boundaries, and refused an additional allocation byte without leaving a reservation. Free-space and retained charges
+for the exact/over boundary are synthetic. Recovery respected the guarded journal writer: a refused cleanup write
+retained its charge after native removal, and replay released the charge only after confirming absence and syncing the
+directory. No CLI startup wiring or real-account activity took place.
+
+Still not verified: T009 native Linux and macOS filesystem and access denial, effective access denial by an unrelated
+identity, and non-default ext4 allocation geometry; T011 real disk-full on a disposable supported volume; T012 native
+Linux and macOS killed-process replay. Windows symlink creation is unavailable on this account; NTFS junction refusal
+was exercised. The three task boxes remain open for this evidence, not because T012 code is missing.
