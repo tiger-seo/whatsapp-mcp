@@ -12,8 +12,8 @@ func allocationBlockSize(fd int) (string, int64, error) {
 		return "", 0, err
 	}
 	name := unix.ByteSliceToString(fs.Fstypename[:])
-	if name != "apfs" {
-		return "", 0, fmt.Errorf("unsupported filesystem %q", name)
+	if err := checkFilesystem("darwin", name); err != nil {
+		return "", 0, err
 	}
 	return name, int64(fs.Bsize), nil
 }

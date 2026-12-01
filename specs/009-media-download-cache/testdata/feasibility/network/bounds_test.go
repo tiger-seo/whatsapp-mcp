@@ -23,8 +23,10 @@ const attemptBytes = 16 << 20
 var errBodyBudget = errors.New("attachment body limit")
 
 type attachmentProbe struct {
-	base         http.RoundTripper
-	stage        *os.File
+	base  http.RoundTripper
+	stage *os.File
+	// extend moves the end of file after each reset, as a reservation does where it also grows the file.
+	extend       int64
 	gets, resets int
 	bytes        int64
 	perAttempt   [3]int64
@@ -53,6 +55,9 @@ func (p *attachmentProbe) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		p.beforeReset = append(p.beforeReset, i.Size())
 		if err := p.stage.Truncate(0); err != nil {
+			return nil, err
+		}
+		if err := p.stage.Truncate(p.extend); err != nil {
 			return nil, err
 		}
 		if _, err := p.stage.Seek(0, io.SeekStart); err != nil {
@@ -174,6 +179,42 @@ func TestPinnedRetryResetsStageAcrossHosts(t *testing.T) {
 		t.Fatalf("retry accounting/reset: %v dials=%d resets=%d attempts=%v before=%v", err, dials(), p.resets, p.perAttempt, p.beforeReset)
 	}
 	t.Logf("three GETs on two hosts; stage lengths before reset=%v and body bytes=%v", p.beforeReset, p.perAttempt)
+}
+
+// On Linux and macOS the stage reservation also moves the end of file. The pinned download must cut the
+// file to the received length before it reads the file to its end, also after rejected attempts.
+func TestPinnedDownloadIntoExtendedStage(t *testing.T) {
+	stage := newProbeStage(t)
+	plain, key := bytes.Repeat([]byte("synthetic authenticated attachment"), 4097), make([]byte, 32)
+	body := syntheticMedia(t, plain, key)
+	enc, digest := sha256.Sum256(body), sha256.Sum256(plain)
+	var requests atomic.Int32
+	media, p, dials := guardedProbe(t, stage, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch requests.Add(1) {
+		case 1:
+			_, _ = w.Write(bytes.Repeat([]byte{1}, 1024))
+		case 2:
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case 3:
+			_, _ = w.Write(body)
+		default:
+			t.Error("unexpected fourth GET")
+		}
+	}))
+	p.extend = attemptBytes
+	c := streamClient(t, []string{"media.whatsapp.net", "second.whatsapp.net"}, media)
+	if err := c.DownloadMediaWithPathToFile(t.Context(), "/synthetic?ccb=sim", enc[:], digest[:], key, whatsmeow.MediaImage, "", false, wrappedStage{stage}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(stage.Name())
+	if err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("extended stage did not end as the plaintext: length=%d want=%d: %v", len(got), len(plain), err)
+	}
+	if p.resets != 3 || dials() != 3 || len(p.beforeReset) != 3 || p.beforeReset[1] != attemptBytes || p.beforeReset[2] != attemptBytes {
+		t.Fatalf("rejected attempts did not run on an extended stage: dials=%d resets=%d before=%v", dials(), p.resets, p.beforeReset)
+	}
+	t.Logf("stage extended to %d bytes before each GET; lengths before reset=%v, final length=%d", int64(attemptBytes), p.beforeReset, len(got))
 }
 
 func TestAttachmentProbePolicy(t *testing.T) {

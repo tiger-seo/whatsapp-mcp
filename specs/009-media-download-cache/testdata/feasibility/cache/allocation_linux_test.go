@@ -11,11 +11,17 @@ func allocationBlockSize(fd int) (string, int64, error) {
 	if err := unix.Fstatfs(fd, &fs); err != nil {
 		return "", 0, err
 	}
-	// ext2/3 share this magic. They must also implement the required fallocate operation.
-	if fs.Type != unix.EXT4_SUPER_MAGIC || fs.Frsize != fs.Bsize {
-		return "", 0, fmt.Errorf("unsupported filesystem/geometry: magic=%#x block=%d fragment=%d", fs.Type, fs.Bsize, fs.Frsize)
+	name := "ext-family"
+	if fs.Type != unix.EXT4_SUPER_MAGIC {
+		name = fmt.Sprintf("magic %#x", fs.Type)
 	}
-	return "ext-family", fs.Bsize, nil
+	if err := checkFilesystem("linux", name); err != nil {
+		return "", 0, err
+	}
+	if fs.Frsize != fs.Bsize {
+		return "", 0, fmt.Errorf("unsupported geometry: block=%d fragment=%d", fs.Bsize, fs.Frsize)
+	}
+	return name, int64(fs.Bsize), nil
 }
 
 func preallocate(fd int, size int64) error {

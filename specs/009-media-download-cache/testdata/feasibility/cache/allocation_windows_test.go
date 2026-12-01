@@ -69,8 +69,8 @@ func ntfsAllocationGeometry(h windows.Handle) (int64, int64, error) {
 	if err := windows.GetVolumeInformationByHandle(h, nil, 0, nil, nil, nil, &fsName[0], uint32(len(fsName))); err != nil {
 		return 0, 0, err
 	}
-	if name := windows.UTF16ToString(fsName[:]); name != "NTFS" {
-		return 0, 0, fmt.Errorf("unsupported filesystem %q", name)
+	if err := checkFilesystem("windows", windows.UTF16ToString(fsName[:])); err != nil {
+		return 0, 0, err
 	}
 	var data struct {
 		_          [5]int64

@@ -1,8 +1,10 @@
 # Feature 009 Feasibility
 
-**Status**: In progress
+**Status**: Verified
 
-The pin move to `dc20f32` cleared the media-discovery blocker, as shown in the pin-move evidence below.
+The pin move to `dc20f32` cleared the media-discovery blocker, as shown in the pin-move evidence below. `Verified`
+covers the controls the [close-out](#gate-close-out) lists as demonstrated; it lists the owner-accepted limits and the
+controls moved to implementation tests. Earlier sections record the state at their own time.
 
 ## Baseline and Probe Plan
 
@@ -237,3 +239,62 @@ read caps and two maintenance batches do not establish elapsed startup deadline 
 native low-space/`ENOSPC` admission, or combined store WAL/headroom and cache accounting. Native runs establish the
 measured fixture controls, not every T002-T004 gate. The status stays **In progress** pending owner review of these
 gaps and the supported-filesystem policy.
+
+## Gate Close-out
+
+### Owner decisions (2026-12-01)
+
+3. **Supported filesystems:** cache writes only on NTFS (Windows), ext4 (Linux) and APFS (macOS). Every other
+   filesystem is refused before reservation and stage creation. Linux reports ext2, ext3 and ext4 with one magic
+   number; the required `fallocate` call is what should refuse the older two, and that was not demonstrated.
+4. **Remaining gaps:** the three limits below are accepted, and the listed controls move to implementation tests.
+   [The plan](plan.md#feasibility-and-review-gates) and T002-T005 in [tasks](tasks.md) were amended to say so.
+5. **Reservation that moves the end of file:** keep the Linux and macOS probes as they are, and show that the pinned
+   download works on a stage already extended to its reservation. T018 requires reserving again after every reset.
+
+### Evidence added after the native run
+
+| Date (UTC) | Command (`CGO_ENABLED=0`) | Result |
+| --- | --- | --- |
+| 2026-12-01 | `go test -count=1 -timeout 2m -run '^TestPinnedDownloadIntoExtendedStage$' $P/network` with a temporary, uncommitted `wrappedStage.Truncate` that does nothing | Windows/amd64; exit 1, `invalid media hmac`. The test detects a download that does not cut the extended file. The mutation was removed. |
+| 2026-12-01 | `go test -count=3 -timeout 3m -v -run '^TestPinnedDownloadIntoExtendedStage$' $P/network` | Windows/amd64; exit 0 in all three runs. Stage extended to 16,777,216 bytes before each of three GETs (short body, 503, valid body); the file ended as the 139,298 plaintext bytes. |
+| 2026-12-01 | `go test -count=1 -timeout 1m -v -run '^TestUnknownFilesystemRefused$' $P/cache` | Windows/amd64; exit 0. 15 injected operating system and filesystem names: three allowed, twelve refused. |
+| 2026-12-01 | `gofmt -l .`; `go vet $P/network $P/private $P/cache` for `windows/amd64`, `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64` | gofmt printed nothing; every command exit 0. Targets other than Windows/amd64 are compile checks only. |
+| 2026-12-01 | `go test -count=1 -v -timeout 10m` of `$P/network`, `$P/private`, `$P/cache` in separate invocations | Windows/amd64, NTFS, not elevated; three exits 0. Top-level / including subtests: network 12 / 21, private 7 / 14 with the symlink subtest skipped (privilege not held), cache 14 / 47. |
+| 2026-12-01 | WSL2 Ubuntu, Go 1.27.4, UID 1000, `TMPDIR=/var/tmp` on the ext family: the same three test commands, then `go vet` of the three packages | Every exit 0. Network 12 / 21, private 5 / 13, cache 14 / 47, no skips. Recorded as WSL2, not native Linux. |
+
+These runs used the working tree committed together with this section. Since the native run at `b958569`, the changes
+to the harness are: the three platform filesystem checks now call one shared function (`checkFilesystem`), and the two
+tests above were added. This revision was **not** run on native Linux or on macOS; the native evidence for those
+platforms is the run at `b958569`.
+
+### Disposition of every T002-T004 control
+
+"Native" means the run at `b958569` on Windows/NTFS, Linux/ext4 and macOS/APFS.
+
+| Control | Disposition |
+| --- | --- |
+| Authenticated streaming, destination confinement, attempt, body, header and time ceilings, stage reset, no hosts | Demonstrated, native. Extended stage: Windows and WSL2 only. |
+| Cancellation under media-discovery contention and during a transfer | Demonstrated, native. |
+| Incremental live heap | Sampled for successful transfers of 1 byte and 15 MiB, native. Failed-retry heap: T014. |
+| Retirement and quiet-stop order, history and upload unchanged | Existing regressions passed. Retirement during an attachment transfer: T014 and T018 (decision 2). |
+| Pinned private root, exclusive create, no-replace rename, identity and marker, exact-object removal | Demonstrated, native. |
+| Refusal of links, non-regular objects, unsafe ACL or mode, marker mismatch and root substitution | Demonstrated, native; the Windows symlink case only in the elevated CI run. |
+| Fail-closed behaviour without a capability | Missing marker (native), unknown allocation (transaction model, and the earlier Windows geometry refusal) and unknown filesystem name (unit; no foreign volume was mounted) demonstrated. Unsupported marker primitive: T009. |
+| Namespace persistence after a killed process | Demonstrated, four checkpoints, native. |
+| Count, logical and allocation caps, pending and replacement charges, quota recovery with age off | Demonstrated in the transaction model; native charges are the probe's provisional margins. |
+| Allocation bound per enabled filesystem | Sampled through the handle around each write, truncate and rename, with abort on excess, native. |
+| Journal outcome across crashes, including during recovery | Demonstrated in the SQLite model with fixture bytes, native. Replay with native identity and markers: T012. |
+| Startup recovery caps | Actual read-byte and object caps demonstrated; time cap with an injected clock. Deadline while an I/O call is blocked: T012. |
+| Progress with a maximum-size file under contention | Demonstrated at probe level. Production cadence and admission: T021. |
+| Store 512 MiB headroom and WAL guards | Existing store tests passed on their own. Real `ENOSPC` admission: T011. Joint store and cache accounting: T011 and T021. |
+
+### Accepted limits (not demonstrated, not claimed)
+
+- Power-loss durability. Only persistence through process termination was shown.
+- A process of the same user racing a Unix unlink. [The data model](data-model.md#state-transitions) already gives no
+  guarantee against same-user replacement.
+- Allocation inside a single filesystem call (including APFS copy-on-write) and metadata not counted in `st_blocks` or
+  by the NTFS handle query. The per-object margin is provisional, and production checks after every write.
+
+No real account or non-loopback service was used.
