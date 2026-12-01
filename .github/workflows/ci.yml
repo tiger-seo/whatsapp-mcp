@@ -219,6 +219,30 @@ jobs:
           echo "passed: $(grep -cE '^\s*--- PASS' send-paths.log)  skipped: $(grep -cE '^\s*--- SKIP' send-paths.log)  failed: $(grep -cE '^\s*--- FAIL' send-paths.log)"
           grep -E 'not verified|allowed directory' send-paths.log || true
 
+  # Temporary branch-only evidence: these fixtures require disposable hosted runners.
+  media-cache-foundation:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/009-media-download-cache'
+    name: native media cache foundation (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Native ext4 or APFS evidence
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash .github/scripts/media-cache-foundation.sh
+      - name: Native NTFS evidence
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .github/scripts/media-cache-foundation.ps1
+
   # The converter tests against a real ffmpeg, installed the way users install it. On Windows the package manager
   # puts a launcher on PATH that starts the real program, which the converter must still be able to stop.
   ffmpeg:

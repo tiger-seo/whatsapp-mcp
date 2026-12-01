@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] || {
+  echo 'The native filesystem fixtures require a disposable GitHub-hosted runner.' >&2
+  exit 1
+}
+
+echo "commit=$(git rev-parse HEAD) date=$(date -u +%FT%TZ) native=$(uname -sm) go=$(go version)"
+scratch=$(mktemp -d /tmp/wa-cache-foundation.XXXXXX)
+scratch=$(cd "$scratch" && pwd -P)
+image="$scratch/cache.img"
+root="$scratch/fs"
+mounted=false
+unmount() {
+  if [[ $(uname -s) == Darwin ]]; then
+    hdiutil detach "$root" || return 1
+  else
+    sudo umount "$root" || return 1
+  fi
+  mounted=false
+}
+cleanup() {
+  if "$mounted"; then unmount || return 1; fi
+  rm -rf -- "$scratch"
+}
+trap cleanup EXIT
+
+mount_image() {
+  mkdir -p "$root"
+  if [[ $(uname -s) == Darwin ]]; then
+    image="$scratch/cache.dmg"
+    hdiutil create -size "${1}m" -fs APFS -volname CacheEvidence "$image"
+    hdiutil attach -nobrowse -owners on -mountpoint "$root" "$image"
+    mounted=true
+    diskutil info "$root"
+  else
+    truncate -s "${1}M" "$image"
+    mkfs.ext4 -q -F -m 0 "$image"
+    sudo mount -o loop,nosuid,nodev "$image" "$root"
+    mounted=true
+    findmnt -n -o FSTYPE,SOURCE,OPTIONS --target "$root"
+  fi
+  sudo chown "$(id -u):$(id -g)" "$root"
+  sudo chmod 0755 "$root"
+}
+
+# Only the disposable image is writable by the fixture. Ancestors allow the
+# unrelated UID to reach the public control, but not the private cache root.
+chmod 0711 "$scratch"
+mount_image 1024
+mkdir "$root/tests"
+chmod 0755 "$root/tests"
+go test -c -o "$scratch/private.test" ./internal/private
+go test -c -o "$scratch/media.test" ./internal/media
+export WA_CACHE_TEST_PARENT="$root/tests"
+
+results="$scratch/foundation.log"
+for suite in private media; do
+  TMPDIR="$root/tests" "$scratch/$suite.test" -test.count=1 -test.timeout=5m -test.v -test.run '^(TestCache|TestDownloadCache)'
+done | tee "$results"
+for name in TestCacheUnixLifecycle TestCacheUnixDirectoryRefusalPreservesPermissions TestCacheUnixRefusesUntrustedAncestor TestDownloadCacheJournalProcessReplay TestDownloadCacheJournalDeadlineHoldsSlot TestDownloadCacheWithPinnedWAL; do
+  grep -q "^--- PASS: $name (" "$results"
+done
+if [[ $(uname -s) == Linux ]]; then
+  grep -q '^--- PASS: TestCacheLinuxFilesystemRefusal (' "$results"
+fi
+for point in before-reserve reserved unmarked-row staged verified renamed committed recovery-removed recovery-committed; do
+  grep -q "^[[:space:]]*--- PASS: TestDownloadCacheJournalProcessReplay/$point (" "$results"
+done
+
+sudo env WA_CACHE_TEST_PARENT="$WA_CACHE_TEST_PARENT" "$scratch/private.test" -test.v -test.timeout=20s -test.run '^TestCacheUnixDeniesUnrelatedIdentity$' | tee "$results"
+grep -q '^--- PASS: TestCacheUnixDeniesUnrelatedIdentity (' "$results"
+
+# Keep Go's build scratch and SQLite on the original runner disk while only the
+# bounded native allocation test touches the nearly full image.
+unmount
+rm -- "$image"
+mount_image 256
+remaining=$(df -Pk "$root" | awk 'NR == 2 {print $4}')
+[[ $remaining =~ ^[0-9]+$ ]]
+(( remaining > 8192 && remaining <= 262144 ))
+dd if=/dev/zero of="$root/fill" bs=1024 count="$((remaining - 8192))"
+sync
+WA_CACHE_DISKFULL_PARENT="$root" "$scratch/media.test" -test.count=1 -test.timeout=2m -test.v -test.run '^TestDownloadCacheRealDiskFull$' | tee "$results"
+grep -q '^--- PASS: TestDownloadCacheRealDiskFull (' "$results"
