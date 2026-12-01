@@ -127,3 +127,48 @@ Still not verified: T009 native Linux and macOS filesystem and access denial, ef
 identity, and non-default ext4 allocation geometry; T011 real disk-full on a disposable supported volume; T012 native
 Linux and macOS killed-process replay. Windows symlink creation is unavailable on this account; NTFS junction refusal
 was exercised. The three task boxes remain open for this evidence, not because T012 code is missing.
+
+### Unix Identity Acceptance Fixture
+
+2026-12-01 UTC, working tree based on `940511e`, Go 1.27.4, `CGO_ENABLED=0`.
+`TestCacheUnixDeniesUnrelatedIdentity` creates a synthetic cache stage and runs a child as UID/GID 65534.
+It checks a readable control in the same parent, refuses stage reads and writes and new cache entries,
+and verifies that the stage contents and directory are unchanged. It requires a native runner already
+authorized to assign child credentials, and a supported `WA_CACHE_TEST_PARENT` traversable by that UID.
+It does not create accounts or change privileges on the host.
+
+| Check | Result |
+| --- | --- |
+| WSL2 ext4: `go test -count=1 -v -run '^TestCache' ./internal/private` | Exit 0; four passed, one skipped. The current unprivileged runner cannot start a child with a different UID. |
+| Darwin/amd64 cross-compilation: `go test -exec true -run '^$' ./internal/private` | Exit 0; compiled only. |
+| `git diff --check` | Exit 0. |
+
+Native unrelated-identity denial, real disk-full, and native Linux/macOS replay remain unverified. No task
+markers changed, and T013 did not start because the foundation checkpoint still requires this evidence.
+
+### Foundation Gate Rerun
+
+2026-12-01 UTC, Windows/amd64 on NTFS, Go 1.27.4, working tree based on `940511e`, `CGO_ENABLED=0`.
+`go test -count=1 -v -run '^(TestCache|TestDownloadCache)' -timeout 2m ./internal/private ./internal/media`
+exited 0: five private and eleven media top-level tests passed, including nine killed-process replay cases,
+six replacement replay cases, the blocked-I/O deadline check, and admission with a 68,589,792-byte pinned WAL.
+The real disk-full test skipped because no isolated volume was configured. The Windows symlink case could
+not run without the required privilege; the junction refusal passed. ACL inspection did not exercise access
+from an unrelated Windows identity. This rerun does not close T009, T011, or T012.
+
+### Native Foundation CI Fixture
+
+2026-12-01 UTC, local Windows/amd64, Go 1.27.4, working tree based on `940511e`, `CGO_ENABLED=0`.
+The temporary `media-cache-foundation` matrix in `.github/workflows/ci.yml` runs on pushes to the Feature 009
+branch. It mounts disposable ext4, APFS and NTFS images, tests OS-level denial with a distinct identity,
+and requires explicit passing evidence for disk-full allocation and all nine killed-process replay points.
+The mount and account setup scripts refuse local execution and clean up their fixtures on hosted runners.
+
+| Command | Local result |
+| --- | --- |
+| `go test -count=1 -timeout 2m -v -run '^(TestCache\|TestDownloadCache)' ./internal/private ./internal/media` | Exit 0; five private and eleven media top-level tests passed. The new Windows unrelated-account test and the native disk-full test skipped because their fixtures were not configured. |
+| `go vet ./internal/private ./internal/media` | Exit 0. |
+| `go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 .github/workflows/ci.yml` | Exit 0. Both runner scripts also passed syntax checks and refused execution outside a hosted runner. |
+
+The new matrix has not run. Retain the hosted run ID, tested commit, per-platform outputs, and any remaining
+limitations here before marking T009, T011 or T012 complete. No real account or local host disk was modified.

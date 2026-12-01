@@ -8,6 +8,14 @@ description: "Implementation tasks for Media Download and Cache"
 
 **Format**: `[ID] [P?] [Story?] Description`. `[P]` marks separate files with no unmet dependencies once the stated prerequisite or phase is complete. Paths are relative to the repository root. Write the story tests first and observe the expected failures. Automated work uses temporary private data and synthetic fixtures only; no production account, CDN, or dependency upgrade.
 
+## Current state: Foundation handoff
+
+T009, T011 and T012 have implementation and automated coverage; their checkboxes remain open for the native acceptance gaps in [verification.md](verification.md#journal-recovery-and-combined-quota-follow-up). The journal is not wired into the CLI until T021.
+
+- **T018/T019:** Pass the same cluster-rounded size to the cache reservation and the native stage allocation. Do not derive separate stage limits for admission, allocation and retry resets.
+- **T012/T019:** After a commit returns an unknown outcome, read the durable journal to check for a leftover reservation row before cleanup or retry. Do not infer absence or delete a candidate file from the commit error alone.
+- **T012/T029:** The low-disk guard blocks the cleanup journal's SQLite writes too. Preserve recoverable journal state and charges on refusal, do not report a successful cleanup, and retry only under the applicable bounded recovery or maintenance policy. Do not bypass the store guard.
+
 ## Phase 1: Setup and Feasibility
 
 **Purpose**: Prove the design with synthetic probes before any production change. Use Go 1.27.4, `CGO_ENABLED=0`, and the exact pins in `go.mod`. T002-T004 use test-only packages under the feature's `testdata/feasibility/` directory, inside this module so they can import `internal/...`. Run named packages explicitly; `./...` does not discover `testdata` packages. Do not run this phase through `/speckit-implement`.
@@ -125,11 +133,3 @@ T012 uses the storage/private primitives from T008-T009 and shared admission fro
 1. Complete the synthetic feasibility and owner design gates, then the shared foundation. Do not run `/speckit-implement` while either gate is open.
 2. Deliver and validate US1 as the synthetic MVP: opt-in, four supported attachment kinds, private verified publication and gated failures. This checkpoint is not release approval.
 3. Add and independently validate US2 offline reuse and US3 bounded optional retention in order. Complete cross-cutting evidence and reviews; a real-account action always requires separate authorization.
-
-## Current state: Foundation handoff
-
-T009, T011 and T012 have implementation and automated coverage; their checkboxes remain open for the native acceptance gaps in [verification.md](verification.md#journal-recovery-and-combined-quota-follow-up). The journal is not wired into the CLI until T021.
-
-- **T018/T019:** Pass the same cluster-rounded size to the cache reservation and the native stage allocation. Do not derive separate stage limits for admission, allocation and retry resets.
-- **T012/T019:** After a commit returns an unknown outcome, read the durable journal to check for a leftover reservation row before cleanup or retry. Do not infer absence or delete a candidate file from the commit error alone.
-- **T012/T029:** The low-disk guard blocks the cleanup journal's SQLite writes too. Preserve recoverable journal state and charges on refusal, do not report a successful cleanup, and retry only under the applicable bounded recovery or maintenance policy. Do not bypass the store guard.
