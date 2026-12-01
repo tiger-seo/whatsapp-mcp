@@ -43,6 +43,20 @@ All fixtures were synthetic. These are component results, not an implementation 
 | T010 | `go test ./internal/media/downloadapi` | Exit 0; compile check only. |
 | T007, T008, T010 | `go vet ./internal/config ./internal/media/downloadapi ./internal/store ./cmd/whatsapp-mcp` | Exit 0. |
 
-The native private cache backend, actual ENOSPC admission, crash recovery and all end-to-end download,
+### Native cache and admission follow-up
+
+2026-12-01 UTC, Windows/amd64 on NTFS, Go 1.27.4, working tree based on `98d4023`, `CGO_ENABLED=0`.
+All tests used synthetic files or temporary SQLite data.
+
+| Command | Result |
+| --- | --- |
+| `go test -run '^(TestCache\|TestDownloadCache\|TestMediaCache)' -count=1 -timeout 2m ./internal/private ./internal/media ./internal/store` | Exit 0. Three cache filesystem tests, four admission tests, and three cache index tests. NTFS lifecycle exercised exclusive creation, explicit allocation, collision preservation, publish/reopen, marker mismatch refusal and handle deletion. Admission exercised slot ownership despite cancellation, deadline and free-space boundaries, simulated disk-full writes, and fresh disk admission before a WAL-backed reservation. |
+| `go test -count=1 -timeout 2m ./internal/private ./internal/media` | Exit 0 for both packages. |
+| `go vet ./internal/private ./internal/media ./internal/store` | Exit 0. |
+| `go build ./internal/private ./internal/media` | Exit 0 for windows/amd64, linux/amd64, linux/arm64, darwin/amd64 and darwin/arm64. Cross-builds do not verify native filesystem behavior. |
+
+T009 remains open: ext4 and APFS are not implemented, and Windows symlink creation was unavailable on
+this host. The required native marker-failure and access-control matrix is incomplete. T011 remains open:
+the real ENOSPC and combined WAL-pressure checks have not run. Crash recovery and all end-to-end download,
 reuse and retention checks are not verified. No MCP download handler is registered. Code review and
 separately authorized real-account acceptance have not run.
