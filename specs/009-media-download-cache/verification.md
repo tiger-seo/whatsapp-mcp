@@ -203,3 +203,21 @@ Locally on Windows/amd64 with `CGO_ENABLED=0`, `go test -count=1 -v -run '^TestC
 exited 0 after updating the ACL test to recognize built-in Administrators ownership. Five top-level tests passed;
 one skipped because the unrelated-account fixture was not available. The test still checks the exact access
 allowlist for both the root and stage. The elevated runner case and remaining Windows fixtures need a hosted rerun.
+
+### Native Foundation Closeout
+
+2026-12-01 UTC, [run 46729584414](https://github.com/tiger-seo/whatsapp-mcp/actions/runs/46729584414),
+commit `410aded`, Go 1.27.4, `CGO_ENABLED=0`. The Windows/amd64 NTFS job exited 0: both elevated-owner ACL checks,
+`TestCacheWindowsDeniesUnrelatedIdentity`, and `TestDownloadCacheRealDiskFull` passed. Native allocation returned
+disk full with 8,388,608 bytes available. The Linux/amd64 ext4 job repeated its access-denial and disk-full passes.
+The macOS/arm64 APFS job repeated its access-denial pass, but the image prefill itself hit `ENOSPC` before invoking
+the allocation test. APFS allocation acceptance comes from run `46722040536` above; no native cache code changed
+between runs. Together these runs close T009 and T011. Non-default ext4 allocation geometries were not exercised.
+
+The follow-up changes only test infrastructure. The Unix fixture now leaves space for filesystem metadata, fills
+in bounded steps, and checks the final free-space window before invoking the unchanged native test. The Linux
+regression run separately timed out in `TestMCPStdioOfflineRead/warn`. Its discovery helper no longer reuses
+request IDs while the guard may still hold them. On local Windows/amd64,
+`go test -count=50 -timeout 2m -run '^TestMCPStdioOfflineRead$' ./cmd/whatsapp-mcp` exited 0 (32.442 s).
+The original timeout did not reproduce in 35 local runs before the fix. A hosted rerun is still needed to verify
+the updated APFS fixture and Linux stdio integration together.
