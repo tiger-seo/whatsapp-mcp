@@ -17,8 +17,12 @@ func matchesCachedPlaintext(meta store.MediaMeta, obj store.MediaCacheObject) bo
 // inspectReady distinguishes a verified hit, a verified stale object, and
 // confirmed absence. A present object that fails verification is never a miss.
 func (s *DownloadService) inspectReady(op *cacheOperation, row store.MediaCacheEntry, meta store.MediaMeta) (path string, absent bool, err error) {
-	if row.State != store.CacheReady || row.Digest != cacheKeyDigest(row.Key) {
+	if row.Digest != cacheKeyDigest(row.Key) || (row.State != store.CacheReady && row.State != store.CacheRemoving) {
 		return "", false, downloadapi.LocalIO
+	}
+	expired := func() bool { return cacheExpired(s.cacheNow(), row.Object.CachedAt, s.options.RetentionDays) }
+	if row.State == store.CacheRemoving || expired() {
+		return "", false, errCacheExpired
 	}
 	if len(meta.FileSHA256) != len(row.Object.Hash) {
 		return "", false, downloadapi.InvalidMediaInfo
@@ -37,6 +41,9 @@ func (s *DownloadService) inspectReady(op *cacheOperation, row store.MediaCacheE
 		return "", false, err
 	}
 	if !matchesCachedPlaintext(meta, row.Object) {
+		if expired() {
+			return "", false, errCacheExpired
+		}
 		return "", false, nil
 	}
 	key := row.Key
@@ -66,6 +73,9 @@ func (s *DownloadService) inspectReady(op *cacheOperation, row store.MediaCacheE
 	if err := op.ctx.Err(); err != nil {
 		return "", false, err
 	}
+	if expired() {
+		return "", false, errCacheExpired
+	}
 	return filepath.Join(s.path, name), false, nil
 }
 
@@ -73,10 +83,7 @@ func (s *DownloadService) forgetAbsent(op *cacheOperation, row store.MediaCacheE
 	if err := s.journal.check(op, row.Key, true); err != nil {
 		return err
 	}
-	if err := s.journal.files.SyncCacheDirectory(); err != nil {
-		return errors.Join(cacheDiskError(err), err)
-	}
-	if err := s.journal.advance(op, row, store.MediaCacheEntry{}); err != nil {
+	if err := s.journal.dropAbsent(op, row); err != nil {
 		return errors.Join(cacheDiskError(err), err)
 	}
 	return nil

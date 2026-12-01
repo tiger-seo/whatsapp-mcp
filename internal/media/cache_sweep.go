@@ -11,6 +11,7 @@ import (
 
 const (
 	cacheSweepTime     = 2 * time.Second
+	cacheSweepBytes    = 16 << 20
 	cacheSweepContinue = 5 * time.Second
 	cacheSweepRepeat   = 5 * time.Minute
 )
@@ -85,7 +86,7 @@ func (s *DownloadService) sweepIfDue(ctx context.Context, w *cacheSweep) time.Du
 	if err != nil {
 		return 0
 	}
-	more := s.sweepAbsent(op, w)
+	more := s.sweepBatch(op, w)
 	slot.mu.Lock()
 	w.latched = false
 	w.due = w.now().Add(cacheSweepRepeat)
@@ -100,7 +101,7 @@ func (s *DownloadService) sweepIfDue(ctx context.Context, w *cacheSweep) time.Du
 	return wait
 }
 
-func (s *DownloadService) sweepAbsent(op *cacheOperation, w *cacheSweep) bool {
+func (s *DownloadService) sweepBatch(op *cacheOperation, w *cacheSweep) bool {
 	failed := func() {
 		if s.options.Log != nil {
 			s.options.Log.Warn("download cache reconciliation failed", "event", "download_cache_sweep_failed")
@@ -109,10 +110,20 @@ func (s *DownloadService) sweepAbsent(op *cacheOperation, w *cacheSweep) bool {
 	rows, err := s.options.Store.ListMediaCache(op.ctx, w.cursor)
 	if err != nil {
 		failed()
-		return false
+		return errors.Is(err, context.DeadlineExceeded)
 	}
+	budget := cacheJournalBudget{op: op, remaining: cacheSweepBytes}
+	now := s.cacheNow()
 	for _, item := range rows {
-		if op.ctx.Err() != nil {
+		if op.ctx.Err() != nil || budget.remaining == 0 {
+			return true
+		}
+		row := item.Entry
+		ageEnabled := s.options.RetentionDays > 0
+		removePresent := ageEnabled && (row.State == store.CacheRemoving || cacheExpired(now, row.Object.CachedAt, s.options.RetentionDays))
+		if item.Err == nil && removePresent && row.Previous == (store.MediaCacheObject{}) &&
+			(row.State == store.CacheReady || row.State == store.CacheRemoving) && row.Object.Bytes > budget.remaining {
+			// Leave this row unstarted for the continuation's full budget.
 			return true
 		}
 		w.cursor = item.Cursor
@@ -120,33 +131,34 @@ func (s *DownloadService) sweepAbsent(op *cacheOperation, w *cacheSweep) bool {
 			failed()
 			continue
 		}
-		row := item.Entry
-		if row.State != store.CacheReady || row.Previous != (store.MediaCacheObject{}) || s.journal.check(op, row.Key, false) != nil {
+		if (row.State != store.CacheReady && row.State != store.CacheRemoving) || row.Previous != (store.MediaCacheObject{}) {
 			continue
 		}
-		if row.Digest != cacheKeyDigest(row.Key) {
+		if s.journal.check(op, row.Key, false) != nil || row.Digest != cacheKeyDigest(row.Key) {
 			failed()
 			continue
 		}
-		f, err := s.root.OpenCacheFile(cacheFinalName(row), row.Object.Evidence, false)
+		if removePresent {
+			if err := s.journal.removeRetained(op, row, &budget, true); err != nil {
+				failed()
+			}
+			continue
+		}
+		f, err := s.journal.files.OpenCacheFile(cacheFinalName(row), row.Object.Evidence, false)
 		if f != nil {
 			_ = f.Close()
 		}
 		if err == nil {
+			if row.State == store.CacheRemoving {
+				failed()
+			}
 			continue
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
 			failed()
 			continue
 		}
-		if op.ctx.Err() != nil {
-			return true
-		}
-		if err := s.root.SyncCacheDirectory(); err != nil {
-			failed()
-			continue
-		}
-		if err := s.journal.advance(op, row, store.MediaCacheEntry{}); err != nil {
+		if err := s.journal.dropAbsent(op, row); err != nil {
 			failed()
 		}
 	}

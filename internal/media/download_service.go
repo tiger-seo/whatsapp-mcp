@@ -22,11 +22,14 @@ type DownloadStore interface {
 }
 
 type DownloadOptions struct {
-	Enabled bool
-	DataDir string
-	Store   DownloadStore
-	Port    downloadapi.Port
-	Log     *slog.Logger
+	Enabled       bool
+	RetentionDays int
+	DataDir       string
+	Store         DownloadStore
+	Port          downloadapi.Port
+	Log           *slog.Logger
+	// CacheNow controls cache timestamps and age, not I/O deadlines.
+	CacheNow func() time.Time
 	// SweepNow controls maintenance cadence, not I/O deadlines or cache age.
 	SweepNow func() time.Time
 }
@@ -119,10 +122,14 @@ func (s *DownloadService) Download(ctx context.Context, chat, id string, admitte
 			return "", downloadapi.LocalIO
 		}
 		path, absent, err := s.inspectReady(op, entry, meta)
-		if path != "" || err != nil {
+		if errors.Is(err, errCacheExpired) {
+			budget := cacheJournalBudget{op: op, remaining: store.MaxCachePlaintext}
+			if err := s.journal.removeRetained(op, entry, &budget, s.options.RetentionDays > 0); err != nil {
+				return "", errors.Join(downloadapi.LocalIO, err)
+			}
+		} else if path != "" || err != nil {
 			return path, err
-		}
-		if absent {
+		} else if absent {
 			if err := s.forgetAbsent(op, entry); err != nil {
 				return "", err
 			}
@@ -214,7 +221,7 @@ func (s *DownloadService) Download(ctx context.Context, chat, id string, admitte
 	if before.State == store.CacheReady {
 		err = s.journal.replace(work, row, f)
 	} else {
-		err = s.journal.publish(work, row, f, time.Now())
+		err = s.journal.publish(work, row, f, s.cacheNow())
 	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):

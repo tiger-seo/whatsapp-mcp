@@ -280,3 +280,17 @@ All media, messages and account operations were synthetic.
 
 Native Linux/ext4, macOS/APFS, and real-account behavior were not verified for this phase. Retention and the release
 acceptance matrix are later tasks.
+
+## Phase 5 Checkpoint
+
+2026-12-01 UTC, uncommitted working tree based on `e7d929e`, Go 1.27.4, `CGO_ENABLED=0`, native Windows/amd64 on NTFS.
+All messages, attachments and account operations were synthetic.
+
+- T026-T029: `go test -p 1 -count=1 -timeout 5m -run '^Test.*(Download|MediaCache|Retention)' ./internal/config ./internal/private ./internal/store ./internal/media ./internal/mcp ./internal/wa ./cmd/whatsapp-mcp` exited 0; six packages ran matching tests, and `internal/private` reported no matching tests. The five retention tests cover six cutoff cases, expiry during hit verification, 19 indexed rows with one 15 MiB file and byte-budget deferral, a blocked two-second batch, and recovery with the journaled file both still present and already absent after an injected removal failure. A failed row retained its charge and did not starve the following row. The unrelated file and stored message were preserved.
+- Native stdio covered five configurations: omitted retention, explicit zero, enabled refresh, disabled downloads with startup and continuing cleanup, and shutdown during a blocked sweep. A refresh fetched once and reused the fresh file; an unavailable source returned no path and left no stale copy. The tampered expired file was neither served nor removed and did not cause a fetch. A contending download returned `busy` while message reads still worked, and the data lock stayed held until the sweep returned. Warnings contained neither raw injected errors nor attachment data; stdout stayed protocol-only.
+- `go vet ./...`, `go mod verify`, and `gofmt -l .` exited 0. The module verification retry completed after the first invocation reached its tool timeout.
+- `go test ./... -count=1 -timeout 30m` did not pass. A new pipe fixture initially raced MCP response-credit release; it now retries only the transport-level credit error and passed in the focused run above. The full run also reported timeouts in `TestMCPPipeNative`, `TestMCPMessageAcceptanceScale`, and `TestMessageBudgetContextRows` before it was stopped. Follow-up `go test -p 1 -count=1 -timeout 5m -run '^Test(MCPPipeNative|MCPMessageAcceptanceScale|MessageBudgetContextRows)$' ./internal/mcp ./cmd/whatsapp-mcp` exited 1 overall: the CLI suite passed, and the `sparse_needle` and `not-present` scale cases still exceeded the 5 s read deadline. No clean full-suite result is claimed.
+
+Native Linux/ext4, macOS/APFS, process or power loss during age removal, and real-account behavior were not verified
+in this phase. Removal recovery here used injected failures followed by a service reopen on NTFS, not a killed process.
+The release matrix and code review remain open.
