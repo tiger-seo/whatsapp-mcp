@@ -294,3 +294,41 @@ All messages, attachments and account operations were synthetic.
 Native Linux/ext4, macOS/APFS, process or power loss during age removal, and real-account behavior were not verified
 in this phase. Removal recovery here used injected failures followed by a service reopen on NTFS, not a killed process.
 The release matrix and code review remain open.
+
+## Final Phase: Local Validation
+
+2026-12-01 UTC, application source at `eee575c`, Go 1.27.4, `CGO_ENABLED=0`, native Windows/amd64 on NTFS.
+All acceptance fixtures were synthetic. The operator documentation and task markers are working-tree changes only.
+
+| Check | Result |
+| --- | --- |
+| `go test -list 'Test.*(Download\|MediaCache\|Retention)' ./internal/config ./internal/private ./internal/store ./internal/media ./internal/mcp ./internal/wa ./cmd/whatsapp-mcp` | Exit 0. Lists config, index, media, MCP, simulator and stdio tests; native filesystem cases require the `TestCache` selector. |
+| `go test -p 1 -count=1 -run '^(TestCache\|Test.*(Download\|MediaCache\|Retention))' ./internal/config ./internal/private ./internal/store ./internal/media ./internal/mcp ./internal/wa ./cmd/whatsapp-mcp` | Exit 0 on retry with `TEMP`, `TMP` and `GOTMPDIR` on a roomy NTFS volume. All seven packages passed. The first run on the nearly full volume failed at the SQLite reserve and CLI link. The unrelated-account and isolated disk-full fixtures were not configured for this local run. |
+| `go vet ./...`, `gofmt -l .`, `go mod verify` | Exit 0; no vet or format findings, all modules verified. The first module verification reached the tool timeout; the retry completed. |
+| `go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...` | Exit 0; no vulnerabilities found in this scan. |
+| `go vet ./...` and `go build -o NUL ./cmd/whatsapp-mcp` per target | Exit 0 on windows/amd64, linux/amd64, linux/arm64, darwin/amd64 and darwin/arm64. Non-Windows targets were cross-built, not run natively. |
+
+The first `go test ./... -count=1 -timeout 30m` was stopped after failures including the disk guard refusing
+SQLite opens on the near-full test volume. That attempt is not a clean full-suite result.
+The same command on the roomier NTFS volume also failed. Four `TestMCPPipeNative` cases timed out waiting for
+child events (`partial_stdin_eof`, `all_blocked_stdout`, `stderr_blocked_startup`, `stderr_blocked_drain`).
+`TestMCPMessageAcceptanceScale` (`sparse_needle` and `not-present`) and `TestMessageBudgetContextRows` exceeded
+the 5 s read deadline. `TestSendConvertLimitsStopTheTree/time_limit` did not observe its expected process startup.
+The CLI, MCP and media packages reported `FAIL`; the run was then stopped before all package results returned.
+These failures remain unresolved; the focused pass does not replace the full-suite gate.
+
+| Criterion | Local evidence and limits |
+| --- | --- |
+| SC-001 | Four synthetic attachment types matched exact bytes through guarded in-memory MCP and native Windows stdio. The pipe fixture checks protocol-only stdout and no usable partial stage after interruption. |
+| SC-002 | `TestDownloadCacheGuardedReuse`: all 20 requests for the warmed 1 MiB attachment returned the same path without a new fetch, including 10 offline. All were within 1 s (fastest 13.7559 ms, slowest 86.3841 ms). Cross-chat and contention assertions passed. |
+| SC-003 | Retention tests passed for just under, exactly at and over 24 h, omission and explicit zero, and continued maintenance with downloads disabled. Younger and unrelated files and the stored message were preserved. Removal recovery after an injected failure is not killed-process evidence for age removal. |
+| SC-004 | Local denial, authentication, journal and replacement replay, WAL pressure, quota and shutdown cases passed in the focused run. `TestDownloadSimulatorHeaderBoundary` covered 65,536/65,537 bytes; `TestDownloadBodyAccountingBoundaries` covered exact and over per-attempt and cumulative cap at the accounting layer. `TestDownloadSimulatorFailedRetryHeap` measured 1,052,256 bytes of incremental sampled `HeapAlloc` across three 15,728,666-byte attempts, not a continuous peak. `TestDownloadSimulatorStalledAttempt` measured 11.0142117 s from the first attempt through retry, not an individual attempt duration. |
+| SC-005 | Not verified: no real session setup, connection, image, voice note or document retrieval was performed. No test device or account data was created, so no unlink or test-directory cleanup is outstanding. |
+
+The three accepted feasibility limits remain: no power-loss durability claim, no protection from a same-user
+process racing a Unix unlink, and no bound on allocation inside one filesystem call or metadata that native
+handle queries cannot count. Non-default ext4 allocation geometry is not verified. Hosted run
+[46750155604](https://github.com/tiger-seo/whatsapp-mcp/actions/runs/46750155604) predates reuse and retention:
+its native foundation and regular test jobs passed on all three platforms at `3409cf2`, but the overall run
+failed with a cancelled macOS real-ffmpeg job. It cannot substitute for a current native release matrix or
+an owner code review.
