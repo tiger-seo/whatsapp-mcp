@@ -87,10 +87,23 @@ sudo chown "$runner_uid:$runner_gid" "$scratch"
 root_owns_scratch=false
 rm -- "$image"
 mount_image 256
-remaining=$(df -Pk "$root" | awk 'NR == 2 {print $4}')
-[[ $remaining =~ ^[0-9]+$ ]]
-(( remaining > 8192 && remaining <= 262144 ))
-dd if=/dev/zero of="$root/fill" bs=1024 count="$((remaining - 8192))"
+free_kib() {
+  df -Pk "$root" | awk 'NR == 2 && $4 ~ /^[0-9]+$/ {print $4; found=1} END {if (!found) exit 1}'
+}
+remaining=$(free_kib)
+(( remaining > 24576 && remaining <= 262144 ))
+dd if=/dev/zero of="$root/fill" bs=1024 count="$((remaining - 24576))"
+# APFS metadata can consume more space than the initial df sample predicts.
+# Leave room for it, then approach the test window in bounded increments.
+for ((i = 0; i < 32; i++)); do
+  sync
+  remaining=$(free_kib)
+  if (( remaining <= 12288 )); then break; fi
+  dd if=/dev/zero of="$root/fill-$i" bs=1048576 count=1
+done
 sync
+remaining=$(free_kib)
+echo "disk-full fixture available=${remaining} KiB"
+(( remaining >= 1024 && remaining < 16384 ))
 WA_CACHE_DISKFULL_PARENT="$root" "$scratch/media.test" -test.count=1 -test.timeout=2m -test.v -test.run '^TestDownloadCacheRealDiskFull$' | tee "$results"
 grep -q '^--- PASS: TestDownloadCacheRealDiskFull (' "$results"
