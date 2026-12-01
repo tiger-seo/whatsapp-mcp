@@ -2,10 +2,13 @@ package media
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -14,6 +17,146 @@ import (
 	"github.com/tiger-seo/whatsapp-mcp/internal/private"
 	"github.com/tiger-seo/whatsapp-mcp/internal/store"
 )
+
+func TestDownloadCacheWithPinnedWAL(t *testing.T) {
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "data")
+	if err := private.MkdirAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(ctx, dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close(ctx) })
+	const stage, peak = int64(4096), uint64(65536)
+	const threshold = store.DiskResumeBytes + cacheDiskMargin + peak
+	free, err := db.FreshFreeBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if free < threshold+(256<<20) {
+		t.Skip("insufficient free space for bounded WAL fixture")
+	}
+	entry := store.MediaCacheEntry{
+		Key:   store.MediaCacheKey{ChatJID: "491511000001@s.whatsapp.net", MessageID: "cache-wal", MediaType: "image"},
+		State: store.CacheReserved, Object: store.MediaCacheObject{Bytes: 1, Allocation: int64(peak)},
+	}
+	// Seed a synthetic retained charge one reservation below the allocation cap.
+	retained := entry
+	retained.Key.MessageID, retained.Digest[0] = "retained", 1
+	retained.Object.Allocation = store.MaxMediaCacheAllocation - int64(peak)
+	if err := db.StoreMessage(ctx, store.Message{ChatJID: retained.Key.ChatJID, SenderJID: retained.Key.ChatJID,
+		ID: retained.Key.MessageID, Time: time.Now(), MediaType: retained.Key.MediaType,
+		Media: store.MediaMeta{FileSHA256: retained.Object.Hash[:], FileLength: &retained.Object.Bytes}}); err != nil {
+		t.Fatal(err)
+	}
+	var before store.MediaCacheEntry
+	for _, state := range []store.MediaCacheState{store.CacheReserved, store.CacheStaged, store.CacheVerified, store.CacheReady} {
+		retained.State = state
+		if state == store.CacheStaged {
+			retained.Object.Evidence[0] = 1
+		}
+		if state == store.CacheReady {
+			retained.Object.CachedAt = time.Now().UTC().Truncate(time.Microsecond)
+		}
+		if err := db.UpdateMediaCache(ctx, before, retained); err != nil {
+			t.Fatal(err)
+		}
+		before = retained
+	}
+	reservation, err := reserveCacheFill(ctx, db, store.MediaCacheEntry{}, entry, stage, uint64(stage))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reader, err := sql.Open("sqlite", filepath.Join(dir, "whatsapp.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reader.Close() })
+	tx, err := reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tx.Rollback() })
+	var count int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM media_cache").Scan(&count); err != nil || count != 2 {
+		t.Fatalf("pin cache snapshot: count=%d err=%v", count, err)
+	}
+
+	const jid = "491511000001@s.whatsapp.net"
+	text := strings.Repeat("x", 256<<10)
+	var walSize int64
+	for i := 0; i < 32 && walSize <= 64<<20; i++ {
+		batch := make([]store.Message, 16)
+		for j := range batch {
+			batch[j] = store.Message{ChatJID: jid, SenderJID: jid, ID: fmt.Sprintf("wal-%d-%d", i, j), Time: time.Unix(1700000000, 0), Text: text}
+		}
+		if err := db.StoreMessages(ctx, batch); err != nil {
+			t.Fatalf("WAL batch %d: %v", i, err)
+		}
+		info, err := os.Stat(filepath.Join(dir, "whatsapp.db-wal"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		walSize = info.Size()
+	}
+	if walSize <= 64<<20 {
+		t.Fatalf("WAL did not cross admission limit: %d", walSize)
+	}
+	t.Logf("pinned WAL size: %d bytes", walSize)
+	if _, err := db.ToolReader().GetChat(ctx, jid, false); !errors.Is(err, store.ErrBusy) {
+		t.Fatalf("tool admission under WAL pressure: %v", err)
+	}
+	if got, err := db.PendingMediaCache(ctx); err != nil || got != entry {
+		t.Fatalf("WAL pressure changed cache charge: %+v, %v", got, err)
+	}
+	if _, err := reserveCacheFill(ctx, cacheTestLowSpace{db, threshold - 1}, store.MediaCacheEntry{}, entry, stage, uint64(stage)); err != downloadapi.CapacityExceeded {
+		t.Fatalf("low-headroom admission under WAL pressure: %v", err)
+	}
+	if got, err := db.PendingMediaCache(ctx); err != nil || got != entry {
+		t.Fatalf("low-headroom refusal changed cache charge: %+v, %v", got, err)
+	}
+	file, err := os.Create(filepath.Join(dir, "synthetic-stage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { file.Close() })
+	var allocated uint64
+	reservation.free = func() (uint64, error) { return threshold - 1, nil }
+	if n, err := reservation.writeAt(0, []byte("fixture"), func() (uint64, error) { return allocated, nil }, file.Write); n != 0 || err != downloadapi.CapacityExceeded {
+		t.Fatalf("low-headroom stage write: %d, %v", n, err)
+	}
+	reservation.free = func() (uint64, error) { return threshold, nil }
+	if n, err := reservation.writeAt(0, []byte("fixture"), func() (uint64, error) { return allocated, nil }, func(p []byte) (int, error) {
+		n, err := file.Write(p)
+		allocated += uint64(n)
+		return n, err
+	}); n != len("fixture") || err != nil {
+		t.Fatalf("resumed stage write: %d, %v", n, err)
+	}
+	if got, err := db.PendingMediaCache(ctx); err != nil || got != entry {
+		t.Fatalf("stage write changed cache charge: %+v, %v", got, err)
+	}
+	if err := db.UpdateMediaCache(ctx, entry, store.MediaCacheEntry{}); err != nil {
+		t.Fatal(err)
+	}
+	over := entry
+	over.Object.Allocation++
+	if _, err := reserveCacheFill(ctx, cacheTestLowSpace{db, threshold + 1}, store.MediaCacheEntry{}, over, stage, uint64(stage)); err != downloadapi.CapacityExceeded {
+		t.Fatalf("over-cap allocation with enough headroom under WAL pressure: %v", err)
+	}
+	if _, err := db.PendingMediaCache(ctx); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("over-cap attempt created a reservation: %v", err)
+	}
+	if _, err := reserveCacheFill(ctx, cacheTestLowSpace{db, threshold}, store.MediaCacheEntry{}, entry, stage, uint64(stage)); err != nil {
+		t.Fatalf("exact allocation and headroom under WAL pressure: %v", err)
+	}
+	if got, err := db.MediaCacheEntry(ctx, retained.Key); err != nil || got != retained {
+		t.Fatalf("retained charge changed under pressure: %v", err)
+	}
+}
 
 type cacheTestLowSpace struct {
 	*store.Store
