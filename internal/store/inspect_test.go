@@ -52,7 +52,7 @@ func TestInspectAbsentStorageCreatesNothing(t *testing.T) {
 	})
 }
 
-func TestInspectCleanSchema3(t *testing.T) {
+func TestInspectCleanSchema4(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		mutate []string
@@ -70,7 +70,7 @@ func TestInspectCleanSchema3(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", state, err)
 				}
-				want := Inspection{Present: true, SchemaVersion: 3, IdentityPresent: c.want}
+				want := Inspection{Present: true, SchemaVersion: 4, IdentityPresent: c.want}
 				if got != want {
 					t.Errorf("%s: Inspect = %+v, want %+v", state, got, want)
 				}
@@ -95,7 +95,7 @@ func TestInspectUnsafeMarker(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", state, err)
 				}
-				want := Inspection{Present: true, SchemaVersion: 3, Unsafe: true, IdentityPresent: c.want}
+				want := Inspection{Present: true, SchemaVersion: 4, Unsafe: true, IdentityPresent: c.want}
 				if got != want {
 					t.Errorf("%s: Inspect = %+v, want %+v", state, got, want)
 				}
@@ -160,7 +160,7 @@ func TestInspectReportsPendingRepairWithoutRunningIt(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", state, err)
 		}
-		want := Inspection{Present: true, SchemaVersion: 3, IdentityPresent: true, RepairPending: true}
+		want := Inspection{Present: true, SchemaVersion: 4, IdentityPresent: true, RepairPending: true}
 		if got != want {
 			t.Errorf("%s: Inspect = %+v, want %+v", state, got, want)
 		}
@@ -173,7 +173,7 @@ func TestInspectRefusalsChangeNothing(t *testing.T) {
 		mutate []string
 		want   error
 	}{
-		{"message schema too new", []string{"UPDATE mcp_version SET version = 4"}, ErrSchemaTooNew},
+		{"message schema too new", []string{"UPDATE mcp_version SET version = 5"}, ErrSchemaTooNew},
 		{"device schema too new", []string{"UPDATE whatsmeow_version SET compat = 17"}, ErrSchemaTooNew},
 		{"mcp_version without rows", []string{"DELETE FROM mcp_version"}, ErrSchemaInvalid},
 		{"device tables without whatsmeow_version", []string{"DROP TABLE whatsmeow_version"}, ErrSchemaInvalid},

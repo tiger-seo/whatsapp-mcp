@@ -209,7 +209,7 @@ func mapDriverError(err error) error {
 	}
 	for _, s := range []error{ErrInvalid, ErrNotFound, ErrNotMedia, ErrResourceLimit, ErrBusy, ErrClosed, ErrDiskLow,
 		ErrIndeterminate, ErrSchemaTooNew, ErrSchemaInvalid, ErrUnsafeStorage, ErrNotDatabase, ErrIO,
-		ErrRecoveryPending, ErrRepairInvalid, ErrRepairFault} {
+		ErrRecoveryPending, ErrRepairInvalid, ErrRepairFault, ErrMediaCacheChanged, ErrMediaCacheConflict} {
 		if errors.Is(err, s) {
 			return err
 		}

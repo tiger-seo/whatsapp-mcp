@@ -11,8 +11,8 @@ import (
 
 func TestRunGuardFreshStorageHasMarkerSchema(t *testing.T) {
 	st, _ := openTestWith(t, newDataDir(t), openOptions{})
-	if got := mcpVersion(t, st); got != 3 {
-		t.Errorf("application schema = %d, want 3 with unsafe-run marker", got)
+	if got := mcpVersion(t, st); got != 4 {
+		t.Errorf("application schema = %d, want 4 with unsafe-run marker", got)
 	}
 	assertRunGuardState(t, st, "clean")
 }
