@@ -16,6 +16,12 @@ function Invoke-CacheTests($pattern, $packages, $required) {
     }
 }
 
+$drive = [IO.DriveInfo]::new($env:SystemDrive + '\')
+if ($drive.DriveFormat -ne 'NTFS') { throw 'The system volume must be NTFS for the cache fixtures.' }
+$env:TMP = $env:TEMP = Join-Path $drive.RootDirectory.FullName "wa-cache-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+[void][IO.Directory]::CreateDirectory($env:TEMP)
+"cache test temp=$env:TEMP filesystem=$($drive.DriveFormat)"
+
 "commit=$(git rev-parse HEAD) date=$([DateTime]::UtcNow.ToString('o')) go=$(go version)"
 $points = 'before-reserve', 'reserved', 'unmarked-row', 'staged', 'verified', 'renamed', 'committed', 'recovery-removed', 'recovery-committed'
 $required = @('TestCacheNTFSObjectLifecycle', 'TestCacheWindowsRefusals', 'TestCacheWindowsCreatedACL',
@@ -30,6 +36,7 @@ $account = $null
 $mounted = $false
 try {
     $password = [guid]::NewGuid().ToString('N') + 'Zz!9'
+    "::add-mask::$password"
     $account = New-LocalUser -Name $user -Password (ConvertTo-SecureString $password -AsPlainText -Force)
     $users = Get-LocalGroup -SID 'S-1-5-32-545'
     if (-not (Get-LocalGroupMember -Group $users | Where-Object { $_.SID -eq $account.SID })) {

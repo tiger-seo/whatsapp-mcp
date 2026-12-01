@@ -115,16 +115,20 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-      # The Windows runner keeps its temporary directory on the C: drive, which is about 12 times slower than the D:
-      # drive that holds the workspace: TestQueryPlans took 493 s there and 39 s with the directory on D:. The store's
-      # tests write databases of hundreds of thousands of messages, so they use D:.
-      - name: temporary directory on the workspace drive
+      # Prefer the faster workspace drive only when it is NTFS. Some hosted
+      # runners put the workspace on ReFS, which the private store refuses.
+      - name: NTFS temporary directory
         if: runner.os == 'Windows'
-        shell: bash
+        shell: pwsh
         run: |
-          mkdir -p 'D:\wa-tmp'
-          echo 'TEMP=D:\wa-tmp' >> "$GITHUB_ENV"
-          echo 'TMP=D:\wa-tmp' >> "$GITHUB_ENV"
+          $workspaceRoot = [IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE)
+          $drive = [IO.DriveInfo]::new($workspaceRoot)
+          if ($drive.DriveFormat -ne 'NTFS') { $drive = [IO.DriveInfo]::new($env:SystemDrive + '\') }
+          if ($drive.DriveFormat -ne 'NTFS') { throw 'No NTFS fixture volume is available.' }
+          $temp = Join-Path $drive.RootDirectory.FullName "wa-tmp-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          [void][IO.Directory]::CreateDirectory($temp)
+          "TEMP=$temp", "TMP=$temp" >> $env:GITHUB_ENV
+          "test temp=$temp filesystem=$($drive.DriveFormat)"
       # The store's tests include concurrency and crash tests; the default 10 min is too tight for the slowest runner (Windows needs more than 15 min for the limit and memory tests).
       - run: go test -timeout 30m ./...
       - name: Native message tool acceptance

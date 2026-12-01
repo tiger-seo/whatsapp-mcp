@@ -12,6 +12,9 @@ scratch=$(cd "$scratch" && pwd -P)
 image="$scratch/cache.img"
 root="$scratch/fs"
 mounted=false
+runner_uid=$(id -u)
+runner_gid=$(id -g)
+root_owns_scratch=false
 unmount() {
   if [[ $(uname -s) == Darwin ]]; then
     hdiutil detach "$root" || return 1
@@ -22,6 +25,7 @@ unmount() {
 }
 cleanup() {
   if "$mounted"; then unmount || return 1; fi
+  if "$root_owns_scratch"; then sudo chown "$runner_uid:$runner_gid" "$scratch" || return 1; fi
   rm -rf -- "$scratch"
 }
 trap cleanup EXIT
@@ -41,7 +45,7 @@ mount_image() {
     mounted=true
     findmnt -n -o FSTYPE,SOURCE,OPTIONS --target "$root"
   fi
-  sudo chown "$(id -u):$(id -g)" "$root"
+  sudo chown "$runner_uid:$runner_gid" "$root"
   sudo chmod 0755 "$root"
 }
 
@@ -69,12 +73,18 @@ for point in before-reserve reserved unmarked-row staged verified renamed commit
   grep -q "^[[:space:]]*--- PASS: TestDownloadCacheJournalProcessReplay/$point (" "$results"
 done
 
+# The privileged test is itself the cache owner. Its ancestors must also
+# be trusted by that owner, not owned by the runner account.
+root_owns_scratch=true
+sudo chown 0 "$scratch" "$root" "$root/tests"
 sudo env WA_CACHE_TEST_PARENT="$WA_CACHE_TEST_PARENT" "$scratch/private.test" -test.v -test.timeout=20s -test.run '^TestCacheUnixDeniesUnrelatedIdentity$' | tee "$results"
 grep -q '^--- PASS: TestCacheUnixDeniesUnrelatedIdentity (' "$results"
 
 # Keep Go's build scratch and SQLite on the original runner disk while only the
 # bounded native allocation test touches the nearly full image.
 unmount
+sudo chown "$runner_uid:$runner_gid" "$scratch"
+root_owns_scratch=false
 rm -- "$image"
 mount_image 256
 remaining=$(df -Pk "$root" | awk 'NR == 2 {print $4}')
