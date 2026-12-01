@@ -63,24 +63,46 @@ func (op *cacheOperation) release() {
 }
 
 type cacheReservation struct {
-	ctx   context.Context
-	stage int64
-	peak  uint64
-	free  func() (uint64, error)
+	ctx             context.Context
+	stage           int64
+	stageAllocation uint64
+	peak            uint64
+	free            func() (uint64, error)
+}
+
+type cacheReservationStore interface {
+	FreshFreeBytes() (uint64, error)
+	UpdateMediaCache(context.Context, store.MediaCacheEntry, store.MediaCacheEntry) error
+}
+
+// reserveCacheFill checks fresh disk headroom before committing the quota charge.
+// The returned budget is usable only after both checks have succeeded.
+func reserveCacheFill(ctx context.Context, db cacheReservationStore, before, pending store.MediaCacheEntry, stage int64, stageAllocation uint64) (cacheReservation, error) {
+	if pending.State != store.CacheReserved || pending.Object.Allocation <= 0 {
+		return cacheReservation{}, downloadapi.LocalIO
+	}
+	r, err := newCacheReservation(ctx, pending.Object.Bytes, stage, stageAllocation, uint64(pending.Object.Allocation), db.FreshFreeBytes)
+	if err != nil {
+		return cacheReservation{}, err
+	}
+	if err := db.UpdateMediaCache(ctx, before, pending); err != nil {
+		return cacheReservation{}, cacheDiskError(err)
+	}
+	return r, nil
 }
 
 // newCacheReservation checks the native peak estimate before any persistent
 // reservation. The store separately enforces aggregate quota at commit.
-func newCacheReservation(ctx context.Context, plaintext, stage int64, peak uint64, free func() (uint64, error)) (cacheReservation, error) {
+func newCacheReservation(ctx context.Context, plaintext, stage int64, stageAllocation, peak uint64, free func() (uint64, error)) (cacheReservation, error) {
 	switch {
 	case plaintext <= 0 || stage < plaintext:
 		return cacheReservation{}, downloadapi.InvalidMediaInfo
 	case plaintext > store.MaxCachePlaintext || stage > cacheStageBytes || peak > store.MaxMediaCacheAllocation:
 		return cacheReservation{}, downloadapi.CapacityExceeded
-	case peak < uint64(stage) || free == nil:
+	case stageAllocation < uint64(stage) || peak < stageAllocation || free == nil:
 		return cacheReservation{}, downloadapi.LocalIO
 	}
-	r := cacheReservation{ctx, stage, peak, free}
+	r := cacheReservation{ctx: ctx, stage: stage, stageAllocation: stageAllocation, peak: peak, free: free}
 	if err := r.checkSpace(0); err != nil {
 		return cacheReservation{}, err
 	}
@@ -149,6 +171,9 @@ func (r cacheReservation) writeAt(offset int64, p []byte, allocation func() (uin
 		if err != nil {
 			return total, cacheDiskError(err)
 		}
+		if used > r.stageAllocation {
+			return total, downloadapi.CapacityExceeded
+		}
 		if err := r.checkSpace(used); err != nil {
 			return total, err
 		}
@@ -165,7 +190,7 @@ func (r cacheReservation) writeAt(offset int64, p []byte, allocation func() (uin
 		if measureErr != nil {
 			return total, cacheDiskError(measureErr)
 		}
-		if used > r.peak {
+		if used > r.stageAllocation {
 			return total, downloadapi.CapacityExceeded
 		}
 		if err != nil {

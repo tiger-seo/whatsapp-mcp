@@ -15,6 +15,13 @@ import (
 	"github.com/tiger-seo/whatsapp-mcp/internal/store"
 )
 
+type cacheTestLowSpace struct {
+	*store.Store
+	free uint64
+}
+
+func (db cacheTestLowSpace) FreshFreeBytes() (uint64, error) { return db.free, nil }
+
 func TestDownloadCacheDiskAndStoreAdmission(t *testing.T) {
 	ctx := context.Background()
 	dir := filepath.Join(t.TempDir(), "data")
@@ -39,19 +46,13 @@ func TestDownloadCacheDiskAndStoreAdmission(t *testing.T) {
 		Key:   store.MediaCacheKey{ChatJID: "491511000001@s.whatsapp.net", MessageID: "fixture", MediaType: "image"},
 		State: store.CacheReserved, Object: store.MediaCacheObject{Bytes: 1, Allocation: int64(peak)},
 	}
-	reserve := func(probe func() (uint64, error)) error {
-		if _, err := newCacheReservation(ctx, e.Object.Bytes, stage, peak, probe); err != nil {
-			return err
-		}
-		return db.UpdateMediaCache(ctx, store.MediaCacheEntry{}, e)
-	}
-	if err := reserve(func() (uint64, error) { return threshold - 1, nil }); err != downloadapi.CapacityExceeded {
+	if _, err := reserveCacheFill(ctx, cacheTestLowSpace{db, threshold - 1}, store.MediaCacheEntry{}, e, stage, uint64(stage)); err != downloadapi.CapacityExceeded {
 		t.Fatalf("joint admission accepted low free space: %v", err)
 	}
 	if _, err := db.PendingMediaCache(ctx); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("denial left a WAL-backed reservation: %v", err)
 	}
-	if err := reserve(db.FreshFreeBytes); err != nil {
+	if _, err := reserveCacheFill(ctx, db, store.MediaCacheEntry{}, e, stage, uint64(stage)); err != nil {
 		t.Fatalf("joint admission did not recover: %v", err)
 	}
 	if got, err := db.PendingMediaCache(ctx); err != nil || got != e {
@@ -97,7 +98,7 @@ func TestDownloadCacheReservationBoundaries(t *testing.T) {
 	const threshold = store.DiskResumeBytes + cacheDiskMargin + peak
 	for _, delta := range []int64{-1, 0, 1} {
 		free := uint64(int64(threshold) + delta)
-		_, err := newCacheReservation(ctx, store.MaxCachePlaintext, cacheStageBytes, peak, func() (uint64, error) { return free, nil })
+		_, err := newCacheReservation(ctx, store.MaxCachePlaintext, cacheStageBytes, cacheStageBytes, peak, func() (uint64, error) { return free, nil })
 		if (delta < 0 && err != downloadapi.CapacityExceeded) || (delta >= 0 && err != nil) {
 			t.Fatalf("space delta %d: %v", delta, err)
 		}
@@ -116,12 +117,12 @@ func TestDownloadCacheReservationBoundaries(t *testing.T) {
 		{1, cacheStageBytes, store.MaxMediaCacheAllocation, nil},
 		{1, cacheStageBytes, store.MaxMediaCacheAllocation + 1, downloadapi.CapacityExceeded},
 	} {
-		_, err := newCacheReservation(ctx, tt.plain, tt.stage, tt.peak, func() (uint64, error) { return ^uint64(0), nil })
+		_, err := newCacheReservation(ctx, tt.plain, tt.stage, uint64(tt.stage), tt.peak, func() (uint64, error) { return ^uint64(0), nil })
 		if err != tt.want {
 			t.Errorf("(%d,%d,%d): %v, want %v", tt.plain, tt.stage, tt.peak, err, tt.want)
 		}
 	}
-	_, err := newCacheReservation(ctx, 1, 32, 4096, func() (uint64, error) { return 0, errors.New("failed probe") })
+	_, err := newCacheReservation(ctx, 1, 32, 512, 4096, func() (uint64, error) { return 0, errors.New("failed probe") })
 	if err != downloadapi.LocalIO {
 		t.Fatalf("unknown disk space: %v", err)
 	}
@@ -134,7 +135,7 @@ func TestDownloadCacheWritesProbeEveryChunk(t *testing.T) {
 	var probes, writes, measured int
 	var allocated uint64
 	var freeExtra = uint64(peak)
-	r, err := newCacheReservation(ctx, 1, cacheStageBytes, peak, func() (uint64, error) {
+	r, err := newCacheReservation(ctx, 1, cacheStageBytes, cacheStageBytes, peak, func() (uint64, error) {
 		probes++
 		return store.DiskResumeBytes + cacheDiskMargin + freeExtra, nil
 	})
@@ -175,10 +176,13 @@ func TestDownloadCacheWritesProbeEveryChunk(t *testing.T) {
 		t.Fatal("native Windows disk-full status was not classified")
 	}
 	if _, err := r.writeAt(size, []byte{1}, allocation, func([]byte) (int, error) {
-		allocated = peak + 1
+		allocated = cacheStageBytes + cacheChunkBytes // Fits the peak charge, but not the stage reservation.
 		return 1, nil
 	}); err != downloadapi.CapacityExceeded {
 		t.Fatalf("unaccounted allocation accepted: %v", err)
+	}
+	if n, err := r.writeAt(size, []byte{1}, allocation, w); n != 0 || err != downloadapi.CapacityExceeded || writes != 4 {
+		t.Fatalf("pre-existing stage overrun allowed a write: %d, %v", n, err)
 	}
 	cancel()
 	if _, err := r.writeAt(size, []byte{1}, allocation, w); !errors.Is(err, context.Canceled) || writes != 4 {
