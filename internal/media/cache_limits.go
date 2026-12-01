@@ -1,0 +1,180 @@
+package media
+
+import (
+	"context"
+	"errors"
+	"runtime"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/tiger-seo/whatsapp-mcp/internal/media/downloadapi"
+	"github.com/tiger-seo/whatsapp-mcp/internal/store"
+)
+
+const (
+	cacheStageBytes   = 16 << 20
+	cacheChunkBytes   = 32 << 10
+	cacheDiskMargin   = 1 << 20
+	cacheDownloadTime = 60 * time.Second
+)
+
+type cacheSlot struct {
+	mu     sync.Mutex
+	active *cacheOperation
+}
+
+type cacheOperation struct {
+	slot   *cacheSlot
+	ctx    context.Context
+	cancel context.CancelFunc
+	// One shared buffer per live operation; consumers borrow it sequentially.
+	buffer [cacheChunkBytes]byte
+}
+
+func (s *cacheSlot) try(parent context.Context, now, deadline time.Time) (*cacheOperation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := parent.Err(); err != nil {
+		return nil, err
+	}
+	remaining := deadline.Sub(now)
+	if remaining <= 0 {
+		return nil, context.DeadlineExceeded
+	}
+	if s.active != nil {
+		return nil, downloadapi.Busy
+	}
+	ctx, cancel := context.WithTimeout(parent, remaining)
+	op := &cacheOperation{slot: s, ctx: ctx, cancel: cancel}
+	s.active = op
+	return op, nil
+}
+
+func (op *cacheOperation) release() {
+	op.cancel()
+	s := op.slot
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.active == op {
+		clear(op.buffer[:])
+		s.active = nil
+	}
+}
+
+type cacheReservation struct {
+	ctx   context.Context
+	stage int64
+	peak  uint64
+	free  func() (uint64, error)
+}
+
+// newCacheReservation checks the native peak estimate before any persistent
+// reservation. The store separately enforces aggregate quota at commit.
+func newCacheReservation(ctx context.Context, plaintext, stage int64, peak uint64, free func() (uint64, error)) (cacheReservation, error) {
+	switch {
+	case plaintext <= 0 || stage < plaintext:
+		return cacheReservation{}, downloadapi.InvalidMediaInfo
+	case plaintext > store.MaxCachePlaintext || stage > cacheStageBytes || peak > store.MaxMediaCacheAllocation:
+		return cacheReservation{}, downloadapi.CapacityExceeded
+	case peak < uint64(stage) || free == nil:
+		return cacheReservation{}, downloadapi.LocalIO
+	}
+	r := cacheReservation{ctx, stage, peak, free}
+	if err := r.checkSpace(0); err != nil {
+		return cacheReservation{}, err
+	}
+	return r, nil
+}
+
+// allocated excludes unrelated objects. Those charges are already represented
+// in the volume's measured free space, not in this operation's remaining work.
+func (r cacheReservation) checkSpace(allocated uint64) error {
+	if err := r.ctx.Err(); err != nil {
+		return err
+	}
+	if allocated > r.peak {
+		return downloadapi.CapacityExceeded
+	}
+	free, err := r.free()
+	if err != nil {
+		return cacheDiskError(err)
+	}
+	if err := r.ctx.Err(); err != nil {
+		return err
+	}
+	if free < store.DiskResumeBytes+cacheDiskMargin+(r.peak-allocated) {
+		return downloadapi.CapacityExceeded
+	}
+	return nil
+}
+
+func cacheDiskError(err error) error {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	case errors.Is(err, syscall.ENOSPC), errors.Is(err, store.ErrDiskLow), errors.Is(err, store.ErrResourceLimit):
+		return downloadapi.CapacityExceeded
+	default:
+		// Windows reports disk-full writes as Win32 errors, not syscall.ENOSPC.
+		if runtime.GOOS == "windows" && (errors.Is(err, syscall.Errno(112)) || errors.Is(err, syscall.Errno(39))) {
+			return downloadapi.CapacityExceeded
+		}
+		var disk *store.StorageError
+		if errors.As(err, &disk) && disk.Code == "disk_full" {
+			return downloadapi.CapacityExceeded
+		}
+		return downloadapi.LocalIO
+	}
+}
+
+// writeAt guards a sequential write at the caller's current file offset. It
+// neither seeks nor grows a file on its own. Even a partial or failed write
+// leaves the caller responsible for abort and durable cleanup.
+func (r cacheReservation) writeAt(offset int64, p []byte, allocation func() (uint64, error), write func([]byte) (int, error)) (int, error) {
+	if offset < 0 || offset > r.stage || int64(len(p)) > r.stage-offset {
+		return 0, downloadapi.CapacityExceeded
+	}
+	if allocation == nil || write == nil {
+		return 0, downloadapi.LocalIO
+	}
+	total := 0
+	for len(p) != 0 {
+		if err := r.ctx.Err(); err != nil {
+			return total, err
+		}
+		used, err := allocation()
+		if err != nil {
+			return total, cacheDiskError(err)
+		}
+		if err := r.checkSpace(used); err != nil {
+			return total, err
+		}
+		chunk := p[:min(len(p), cacheChunkBytes)]
+		n, err := write(chunk)
+		if n < 0 || n > len(chunk) {
+			return total, downloadapi.LocalIO
+		}
+		total += n
+		if err := r.ctx.Err(); err != nil {
+			return total, err
+		}
+		used, measureErr := allocation()
+		if measureErr != nil {
+			return total, cacheDiskError(measureErr)
+		}
+		if used > r.peak {
+			return total, downloadapi.CapacityExceeded
+		}
+		if err != nil {
+			return total, cacheDiskError(err)
+		}
+		if n != len(chunk) {
+			return total, downloadapi.LocalIO
+		}
+		p = p[n:]
+	}
+	return total, r.ctx.Err()
+}
