@@ -320,9 +320,11 @@ func (f *journalBlockedFiles) OpenCacheFile(string, [80]byte, bool) (*os.File, e
 }
 
 func TestDownloadCacheJournalDeadlineHoldsSlot(t *testing.T) {
-	j, _, _ := journalTestOpen(t, journalTestDir(t))
-	files := &journalBlockedFiles{cacheJournalFiles: j.files, entered: make(chan struct{}), leave: make(chan struct{})}
-	j.files = files
+	_, db, root := journalTestOpen(t, journalTestDir(t))
+	files := &journalBlockedFiles{cacheJournalFiles: root, entered: make(chan struct{}), leave: make(chan struct{})}
+	svc := &DownloadService{options: DownloadOptions{Enabled: true, Store: db}, root: root}
+	j := &svc.journal
+	j.db, j.files = db, files
 	result := make(chan error, 1)
 	go func() { result <- j.recoverFor(t.Context(), 2*time.Second) }()
 	select {
@@ -334,13 +336,13 @@ func TestDownloadCacheJournalDeadlineHoldsSlot(t *testing.T) {
 	deadline := j.slot.active.ctx.Done()
 	j.slot.mu.Unlock()
 	<-deadline
-	now := time.Now()
-	_, err := j.slot.try(t.Context(), now, now.Add(time.Minute))
+	key := journalRow().Key
+	path, err := svc.Download(t.Context(), key.ChatJID, key.MessageID, time.Now())
 	close(files.leave)
 	if got := <-result; !errors.Is(got, context.DeadlineExceeded) || files.calls != 1 {
 		t.Fatalf("recovery after deadline: %v (%d file calls)", got, files.calls)
 	}
-	if err != downloadapi.Busy {
+	if err != downloadapi.Busy || path != "" {
 		t.Fatalf("blocked I/O released the slot early: %v", err)
 	}
 	op := journalTestOp(t, j)

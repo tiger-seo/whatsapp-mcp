@@ -229,19 +229,36 @@ The regular suites and real ffmpeg jobs passed on Linux, macOS, and Windows, as 
 The scheduled heavy store job was skipped on this push. This verifies the APFS fixture and Linux stdio
 regression together on the same commit.
 
-## Phase 3 Checkpoint (Open)
+## Phase 3 Checkpoint
 
 2026-12-01 UTC, uncommitted working tree based on `2a1971a`, Go 1.27.4, `CGO_ENABLED=0`,
 native Windows/amd64 on NTFS. All account and transport fixtures were synthetic.
 
 | Command | Result |
 | --- | --- |
-| `go test -count=1 -run 'TestDownload' ./internal/media ./internal/mcp ./internal/wa ./cmd/whatsapp-mcp` | Exit 0: four packages. Four attachment types matched byte-for-byte through guarded SDK memory and native stdio pipes. Simulator cases exercised valid and failed authentication, response-policy rejection, retry reset, the three-GET ceiling and retirement during transfer. Absence reconciliation preserved a present entry and reclaimed an absent LID orphan; due-latch unit tests refused competing callers. |
+| `go test -count=1 -run 'TestDownload' ./internal/media ./internal/mcp ./internal/wa ./cmd/whatsapp-mcp` | Exit 0: four packages. Four attachment types matched byte-for-byte through guarded SDK memory and the original in-process stdio harness (Go pipes, not OS pipes). Simulator cases exercised valid and failed authentication, response-policy rejection, retry reset, the three-GET ceiling and retirement during transfer. Absence reconciliation preserved a present entry and reclaimed an absent LID orphan; due-latch unit tests refused competing callers. |
 | `go vet ./...`, `go mod verify`, `gofmt -l .`, `git diff --check` | Exit 0 for each; no formatting or whitespace findings. |
 | `go test ./... -count=1 -timeout 30m` | Not passing: `TestMCPMessageAcceptanceScale` timed out at 5 s in the `sparse_needle` and `not-present` cases. The CLI, config, media and private packages reported passing. |
 | `go test ./internal/mcp -run ^TestMCPMessageAcceptanceScale$ -count=1 -timeout 5m` | Exit 0 in isolation, 37.156 s. This does not replace a clean full-suite run. |
 
-Not yet verified for Phase 3: the complete blocked-state and side-effect matrix (T013), exact transfer budget and
-failed-retry live-heap measurements and retirement during discovery (T014), explicit non-stdio negative wiring
-coverage (T015), and full-cache recovery and production maintenance cadence under sustained requests (T021).
-Native Linux/ext4 and macOS/APFS Phase 3 tests and real-account acceptance were not run. This is not a release checkpoint.
+### Acceptance Follow-Up
+
+2026-12-01 UTC, working tree based on `ddd7eba`, Go 1.27.4, `CGO_ENABLED=0`, native Windows/amd64 on NTFS.
+
+| Command | Result |
+| --- | --- |
+| `go test -count=1 -run '^TestDownload' ./internal/media ./internal/mcp ./internal/wa ./cmd/whatsapp-mcp` | Exit 0 in all four packages. The updated CLI harness used `os.Pipe`: four complete files, protocol-only stdout, no download admission while disabled, and no leftover stage after interruption. `serve` left the cache untouched; `--connect`, not yet implemented, was rejected. Guarded MCP distinguished bad metadata, changed association and journal blockers and retained unowned bytes. Recovery continued to return `busy` while a blocked operation held the slot past its deadline. |
+| `go test ./internal/mcp -run '^TestDownload' -count=1` | Exit 0 after adding cancellation at the commit boundary: no cache row, stage or published file survived the failed request. |
+| `go test ./internal/media -run '^TestDownloadSweep' -count=1` | Exit 0. The real scheduler refused 64 competing admissions across a due boundary and reclaimed a full SQLite allocation charge after confirmed absence. The charge was synthetic, not a multi-gigabyte test file. Cursor tests verified 16 rows per batch, 5 seconds to continue and 5 minutes to restart. |
+| `go test -p 1 ./... -count=1 -timeout 30m` | Exit 0: 12 `ok` package results (one with no tests selected) and one package with no test files. The MCP suite passed, including both message-scale cases that timed out in the parallel run. CLI 229.005 s, MCP 202.263 s, store 305.336 s, WA 128.507 s. |
+| `go vet ./...`, `gofmt -l .`, `git diff --check` | Exit 0; no formatting or whitespace findings. |
+
+The transport fixture covered 64 KiB and 64 KiB + 1 response headers, stalled retry (11.004 s), and retirement
+during discovery. Three failed attempts each staged 15,728,666 bytes; incremental `HeapAlloc` peaked at 1,117,656 bytes
+in 1 ms samples, not a continuous peak measurement. The 16 and 48 MiB boundaries were verified at the production
+body-accounting layer because 15 MiB plaintext cannot produce a body of those exact sizes end to end.
+
+The serial full-suite rerun started while acceptance tests were being added. It is regression evidence for the
+Phase 3 implementation; the focused runs above separately cover the final acceptance additions. Together with the
+combined store/cache WAL and disk-headroom checks, this closes T021 on Windows. Native Linux/ext4 and macOS/APFS
+Phase 3 tests and real-account acceptance were not run. This is not a release checkpoint.

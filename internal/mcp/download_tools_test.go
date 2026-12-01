@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -108,12 +109,30 @@ func checkDownloadReply(t *testing.T, r toolReply, code downloadapi.Code) {
 
 type downloadTestStore struct {
 	*store.Store
-	lookups atomic.Int32
+	lookups     atomic.Int32
+	cacheReads  atomic.Int32
+	cacheWrites atomic.Int32
+	beforeReady func(context.Context) error
 }
 
 func (s *downloadTestStore) MediaInfo(ctx context.Context, chat, id string) (store.MessageView, store.MediaMeta, error) {
 	s.lookups.Add(1)
 	return s.Store.MediaInfo(ctx, chat, id)
+}
+
+func (s *downloadTestStore) MediaCacheEntry(ctx context.Context, key store.MediaCacheKey) (store.MediaCacheEntry, error) {
+	s.cacheReads.Add(1)
+	return s.Store.MediaCacheEntry(ctx, key)
+}
+
+func (s *downloadTestStore) UpdateMediaCache(ctx context.Context, before, after store.MediaCacheEntry) error {
+	s.cacheWrites.Add(1)
+	if s.beforeReady != nil && before.State == store.CacheVerified && after.State == store.CacheReady {
+		if err := s.beforeReady(ctx); err != nil {
+			return err
+		}
+	}
+	return s.Store.UpdateMediaCache(ctx, before, after)
 }
 
 type downloadTestAccount struct{ admissions atomic.Int32 }
@@ -186,6 +205,11 @@ func TestDownloadToolFourStoredFixturesAndDisabled(t *testing.T) {
 			r.server.RegisterDownloadTool(svc)
 			c := r.client()
 			n := db.lookups.Load()
+			reads, writes := db.cacheReads.Load(), db.cacheWrites.Load()
+			before, err := os.ReadDir(rootPath)
+			if err != nil {
+				t.Fatal(err)
+			}
 			fixtures := kinds
 			if !enabled {
 				fixtures = append(append([]string(nil), kinds...), "not-cached")
@@ -203,8 +227,121 @@ func TestDownloadToolFourStoredFixturesAndDisabled(t *testing.T) {
 					t.Fatalf("bad fixture %s: %v", kind, err)
 				}
 			}
-			if !enabled && (db.lookups.Load() != n || account.admissions.Load() != 4) {
-				t.Fatal("denial performed message lookup or admitted an account")
+			if !enabled {
+				after, err := os.ReadDir(rootPath)
+				if err != nil || len(before) != 4 || len(after) != len(before) || db.lookups.Load() != n || account.admissions.Load() != 4 || db.cacheReads.Load() != reads || db.cacheWrites.Load() != writes {
+					t.Fatal("denial performed lookup, cache work or account admission")
+				}
+				for i, entry := range before {
+					if after[i].Name() != entry.Name() {
+						t.Fatal("denial changed retained paths")
+					}
+				}
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		code downloadapi.Code
+	}{
+		{"bad metadata", downloadapi.InvalidMediaInfo},
+		{"association changed", downloadapi.MediaChanged},
+		{"cancel before commit", downloadapi.Cancelled},
+		{"unresolved work name", downloadapi.LocalIO},
+		{"old entry with unowned file", downloadapi.LocalIO},
+		{"unresolved key", downloadapi.LocalIO},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := "contract-" + strings.ReplaceAll(tc.name, " ", "-")
+			b := []byte("inert synthetic image")
+			n, hash := int64(len(b)), sha256.Sum256(b)
+			meta := store.MediaMeta{DirectPath: "/fixture", FileLength: &n, FileSHA256: hash[:], FileEncSHA256: hash[:], MediaKey: hash[:]}
+			row := store.Message{ChatJID: sendPeerJID, SenderJID: sendPeerJID, ID: id, Time: time.Now(), MediaType: "image", Media: meta}
+			if tc.code == downloadapi.InvalidMediaInfo {
+				row.Media.DirectPath = ""
+			}
+			if err := st.StoreMessage(t.Context(), row); err != nil {
+				t.Fatal(err)
+			}
+			fixtureDB := &downloadTestStore{Store: st}
+			if tc.code == downloadapi.MediaChanged {
+				fixtureDB.beforeReady = func(ctx context.Context) error {
+					changed := sha256.Sum256([]byte("changed bytes"))
+					row.Media.FileSHA256 = changed[:]
+					return st.StoreMessage(ctx, row)
+				}
+			}
+			if tc.code == downloadapi.Cancelled {
+				fixtureDB.beforeReady = func(context.Context) error { return context.Canceled }
+			}
+			key := store.MediaCacheKey{ChatJID: sendPeerJID, MessageID: id, MediaType: "image"}
+			var preserved string
+			retained := tc.name == "unresolved key" || tc.name == "old entry with unowned file"
+			if tc.code == downloadapi.LocalIO {
+				name := private.CacheStageName
+				if retained {
+					entry := store.MediaCacheEntry{Key: key, Digest: sha256.Sum256([]byte(id)), State: store.CacheReserved,
+						Object: store.MediaCacheObject{Bytes: n, Allocation: 4096, Hash: hash}}
+					if err := st.UpdateMediaCache(t.Context(), store.MediaCacheEntry{}, entry); err != nil {
+						t.Fatal(err)
+					}
+					if tc.name == "old entry with unowned file" {
+						before := entry
+						entry.Object.Evidence[0] = 1
+						for _, state := range []store.MediaCacheState{store.CacheStaged, store.CacheVerified, store.CacheReady} {
+							entry.State = state
+							if state == store.CacheReady {
+								entry.Object.CachedAt = time.Now().Add(-48 * time.Hour)
+							}
+							if err := st.UpdateMediaCache(t.Context(), before, entry); err != nil {
+								t.Fatal(err)
+							}
+							before = entry
+						}
+						name = fmt.Sprintf("%x.bin", entry.Digest)
+					}
+				}
+				preserved = filepath.Join(rootPath, name)
+				f, err := private.OpenFile(preserved, os.O_CREATE|os.O_EXCL|os.O_WRONLY)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.WriteString("unowned fixture"); err != nil {
+					_ = f.Close()
+					t.Fatal(err)
+				}
+				_ = f.Close()
+				t.Cleanup(func() { _ = os.Remove(preserved) })
+			}
+			fixtureAccount := new(downloadTestAccount)
+			svc := media.OpenDownloads(t.Context(), media.DownloadOptions{Enabled: true, DataDir: dir, Store: fixtureDB, Port: fixtureAccount})
+			t.Cleanup(func() { _ = svc.Close() })
+			d := NewDiagnostics(&diagnosticWriter{}, slog.LevelInfo)
+			t.Cleanup(func() { d.Finish() })
+			r := &sendRig{t: t, server: NewServer(NewSDKErrorLatch(), d)}
+			r.server.RegisterDownloadTool(svc)
+			c := r.client()
+			checkDownloadReply(t, call(t, c, "download_media", map[string]string{"chat_jid": sendPeerJID, "message_id": id}), tc.code)
+			want := int32(0)
+			if tc.code == downloadapi.MediaChanged || tc.code == downloadapi.Cancelled {
+				want = 1
+			}
+			if fixtureAccount.admissions.Load() != want {
+				t.Fatal("unexpected transport side effect")
+			}
+			if _, err := st.MediaCacheEntry(t.Context(), key); (retained && err != nil) || (!retained && !errors.Is(err, store.ErrNotFound)) {
+				t.Fatalf("failed request changed index unexpectedly: %v", err)
+			}
+			if tc.code == downloadapi.Cancelled {
+				entries, err := os.ReadDir(rootPath)
+				if err != nil || len(entries) != 4 {
+					t.Fatalf("cancelled commit left staged or published bytes: %v, %v", entries, err)
+				}
+			}
+			if tc.code == downloadapi.LocalIO {
+				if got, err := os.ReadFile(preserved); err != nil || string(got) != "unowned fixture" {
+					t.Fatalf("unowned stage changed: %v", err)
+				}
 			}
 		})
 	}

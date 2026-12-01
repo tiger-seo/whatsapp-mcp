@@ -11,12 +11,15 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -32,15 +35,25 @@ type downloadTestStage struct {
 	*os.File
 	resets int
 	extent int64
+	writes []int64
 }
 
 func (s *downloadTestStage) Reset() error {
 	s.resets++
+	s.writes = append(s.writes, 0)
 	if err := s.Truncate(s.extent); err != nil {
 		return err
 	}
 	_, err := s.Seek(0, io.SeekStart)
 	return err
+}
+
+func (s *downloadTestStage) Write(p []byte) (int, error) {
+	n, err := s.File.Write(p)
+	if len(s.writes) > 0 {
+		s.writes[len(s.writes)-1] += int64(n)
+	}
+	return n, err
 }
 
 func newDownloadTestStage(t *testing.T) *downloadTestStage {
@@ -378,5 +391,247 @@ func TestDownloadSimulatorRetirementHoldsLeaseUntilCleanup(t *testing.T) {
 	case <-r.owner.Done():
 	case <-ctx.Done():
 		t.Fatal("owner did not stop after cleanup")
+	}
+}
+
+func TestDownloadSimulatorHeaderBoundary(t *testing.T) {
+	for _, size := range []int{downloadHeaderLimit, downloadHeaderLimit + 1} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			source, body := downloadFixture(t, []byte("header boundary"))
+			var valid atomic.Bool
+			transport, _ := downloadFixtureTransport(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if valid.Load() {
+					_, _ = w.Write(body)
+					return
+				}
+				conn, rw, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer conn.Close()
+				head := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\nX-Pad: ", len(body))
+				const tail = "\r\n\r\n"
+				_, _ = rw.WriteString(head + strings.Repeat("x", size-len(head)-len(tail)) + tail)
+				_ = rw.Flush()
+				// Keep body bytes out of the header read-ahead accounting.
+				time.Sleep(50 * time.Millisecond)
+				_, _ = rw.Write(body)
+				_ = rw.Flush()
+			}))
+			r := downloadRig(t, ctx, []string{"media.whatsapp.net"}, transport)
+			stage := newDownloadTestStage(t)
+			lease, err := r.owner.AcquireDownload(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = lease.Download(source, stage)
+			lease.Release()
+			if (err == nil) != (size == downloadHeaderLimit) {
+				t.Fatalf("header bytes=%d: %v", size, err)
+			}
+			valid.Store(true)
+			lease, err = r.owner.AcquireDownload(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = lease.Download(source, stage)
+			lease.Release()
+			got, readErr := os.ReadFile(stage.Name())
+			if err != nil || readErr != nil || !bytes.Equal(got, []byte("header boundary")) {
+				t.Fatalf("recovery: %v, read: %v", err, readErr)
+			}
+		})
+	}
+}
+
+func TestDownloadBodyAccountingBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name                            string
+		consumed, total, expected, want int64
+		wantErr                         error
+	}{
+		{"attempt last byte", mediaBodyLimit - 1, mediaBodyLimit - 1, mediaBodyLimit, 1, nil},
+		{"attempt exhausted", mediaBodyLimit, mediaBodyLimit, mediaBodyLimit, 0, downloadapi.CapacityExceeded},
+		{"aggregate last byte", 0, downloadTotalLimit - 1, 1, 1, nil},
+		{"aggregate exhausted", 0, downloadTotalLimit, 1, 0, downloadapi.CapacityExceeded},
+		{"overflow probe counted", 1, 7, 1, 0, downloadapi.VerificationFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &attachmentTransfer{total: tc.total, expected: tc.expected}
+			b := &attachmentBody{releasingBody: releasingBody{ReadCloser: io.NopCloser(strings.NewReader("xx"))}, transfer: a, consumed: tc.consumed}
+			n, err := b.Read(make([]byte, 8))
+			charged := int64(n)
+			if tc.name == "overflow probe counted" {
+				charged = 1
+			}
+			if int64(n) != tc.want || !errors.Is(err, tc.wantErr) || a.total != tc.total+charged || b.consumed != tc.consumed+charged {
+				t.Fatalf("read=%d err=%v total=%d consumed=%d", n, err, a.total, b.consumed)
+			}
+		})
+	}
+}
+
+func TestDownloadSimulatorFailedRetryHeap(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	source, _ := downloadFixture(t, bytes.Repeat([]byte{1}, 15<<20))
+	recovery, validBody := downloadFixture(t, []byte("retry recovery"))
+	expected := 16*(source.PlaintextBytes/16+1) + 10
+	var requests atomic.Int32
+	var valid atomic.Bool
+	chunk := make([]byte, 32<<10)
+	transport, dials := downloadFixtureTransport(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		if valid.Load() {
+			_, _ = w.Write(validBody)
+			return
+		}
+		w.(http.Flusher).Flush() // chunked: no declared length shortcut
+		for left := expected + 1; left > 0; {
+			n, err := w.Write(chunk[:min(int64(len(chunk)), left)])
+			left -= int64(n)
+			if err != nil {
+				return
+			}
+		}
+	}))
+	r := downloadRig(t, ctx, []string{"media.whatsapp.net", "second.whatsapp.net", "third.whatsapp.net", "media.whatsapp.net"}, transport)
+	stage := newDownloadTestStage(t)
+	lease, err := r.owner.AcquireDownload(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.GC()
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+	base, peak := mem.HeapAlloc, mem.HeapAlloc
+	done := make(chan error, 1)
+	go func() { done <- lease.Download(source, stage) }()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case err = <-done:
+			goto finished
+		case <-ticker.C:
+			runtime.ReadMemStats(&mem)
+			peak = max(peak, mem.HeapAlloc)
+		case <-ctx.Done():
+			t.Fatal("retry did not finish")
+		}
+	}
+finished:
+	lease.Release()
+	runtime.ReadMemStats(&mem)
+	peak = max(peak, mem.HeapAlloc)
+	t.Logf("three failed chunked attempts: expected=%d, sampled incremental HeapAlloc=%d bytes", expected, peak-base)
+	if err != downloadapi.CapacityExceeded || requests.Load() != 3 || dials.Load() != 3 || stage.resets != 3 || peak-base > 8<<20 {
+		t.Fatalf("error=%v requests=%d dials=%d resets=%d heap=%d", err, requests.Load(), dials.Load(), stage.resets, peak-base)
+	}
+	for i, written := range stage.writes {
+		if written != expected {
+			t.Fatalf("attempt %d staged %d bytes, want %d", i+1, written, expected)
+		}
+	}
+	valid.Store(true)
+	lease, err = r.owner.AcquireDownload(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = lease.Download(recovery, stage)
+	lease.Release()
+	got, readErr := os.ReadFile(stage.Name())
+	if err != nil || readErr != nil || !bytes.Equal(got, []byte("retry recovery")) {
+		t.Fatalf("recovery: %v, read: %v", err, readErr)
+	}
+}
+
+func TestDownloadSimulatorStalledAttempt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	defer cancel()
+	source, body := downloadFixture(t, []byte("after stall"))
+	var requests atomic.Int32
+	transport, _ := downloadFixtureTransport(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if requests.Add(1) == 1 {
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			<-req.Context().Done()
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	r := downloadRig(t, ctx, []string{"media.whatsapp.net", "second.whatsapp.net"}, transport)
+	lease, err := r.owner.AcquireDownload(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage := newDownloadTestStage(t)
+	start := time.Now()
+	err = lease.Download(source, stage)
+	elapsed := time.Since(start)
+	lease.Release()
+	got, readErr := os.ReadFile(stage.Name())
+	if err != nil || readErr != nil || !bytes.Equal(got, []byte("after stall")) || requests.Load() != 2 || elapsed < 9*time.Second || elapsed > 20*time.Second {
+		t.Fatalf("stall: err=%v read=%v requests=%d elapsed=%s", err, readErr, requests.Load(), elapsed)
+	}
+	t.Logf("stalled attempt timed out and retried in %s", elapsed)
+}
+
+func TestDownloadSimulatorRetirementDuringDiscovery(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	transport, dials := downloadFixtureTransport(t, http.NotFoundHandler())
+	r := newOwnerRigWith(t, func(cfg *OwnerConfig) {
+		inner := cfg.Sessions
+		cfg.Sessions = func(sc SessionConfig) (SessionHandle, error) { sc.downloadHTTP = transport; return inner(sc) }
+	})
+	conn := r.pairAndConnect(ctx)
+	entered, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	conn.SetIQHandler(func(node *waBinary.Node) *waBinary.Node {
+		if node.AttrGetter().OptionalString("xmlns") == "w:m" && node.GetChildByTag("media_conn").Tag == "media_conn" {
+			close(entered)
+			<-release
+		}
+		return nil
+	})
+	source, _ := downloadFixture(t, []byte("discovery"))
+	lease, err := r.owner.AcquireDownload(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage := newDownloadTestStage(t)
+	done := make(chan error, 1)
+	go func() { done <- lease.Download(source, stage) }()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("discovery did not start")
+	}
+	r.owner.BeginStop()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("discovery retirement: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("discovery did not cancel")
+	}
+	select {
+	case <-r.owner.Done():
+		t.Fatal("stopped before lease cleanup")
+	default:
+	}
+	if dials.Load() != 0 || stage.resets != 0 {
+		t.Fatalf("discovery dispatched: dials=%d resets=%d", dials.Load(), stage.resets)
+	}
+	lease.Release()
+	select {
+	case <-r.owner.Done():
+	case <-ctx.Done():
+		t.Fatal("owner did not stop")
 	}
 }

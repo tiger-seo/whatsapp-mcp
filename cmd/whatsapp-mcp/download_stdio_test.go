@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,8 +40,6 @@ func (l downloadStdioLease) Download(src downloadapi.Source, stage downloadapi.S
 		return downloadapi.AttachmentUnavailable
 	case "/offline":
 		return downloadapi.ConnectionUnavailable
-	case "/interrupted":
-		return downloadapi.Cancelled
 	}
 	if err := stage.Reset(); err != nil {
 		return err
@@ -49,7 +48,26 @@ func (l downloadStdioLease) Download(src downloadapi.Source, stage downloadapi.S
 	if _, err := stage.Write(data); err != nil {
 		return err
 	}
+	if src.DirectPath == "/interrupted" {
+		return downloadapi.Cancelled
+	}
 	return stage.Truncate(int64(len(data)))
+}
+
+func nativeDownloadPeer(t *testing.T) *stdioPeer {
+	t.Helper()
+	in, input, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = in.Close(); _ = input.Close() })
+	output, out, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &cooperativeStreams{input: input, output: output, stdin: in, stdout: out}
+	t.Cleanup(s.close)
+	return newStdioPeerWith(s)
 }
 
 func TestDownloadStdioNativePipes(t *testing.T) {
@@ -96,7 +114,7 @@ func TestDownloadStdioNativePipes(t *testing.T) {
 			t.Cleanup(func() { newOwner = original })
 			owner := &downloadStdioOwner{scriptedOwner: newScriptedOwner()}
 			newOwner = func(ownerDeps) (*ownerHandle, error) { return &ownerHandle{owner: owner}, nil }
-			p := newStdioPeer(t)
+			p := nativeDownloadPeer(t)
 			var stderr bytes.Buffer
 			done := make(chan int, 1)
 			go func() {
@@ -107,9 +125,12 @@ func TestDownloadStdioNativePipes(t *testing.T) {
 				if code := awaitStdio(t, done, "stdio exit"); code != exitOK {
 					t.Errorf("exit %d: %s", code, stderr.String())
 				}
-				p.close()
+				_ = p.stdout.Close()
 				for extra := range p.frames {
 					t.Errorf("unexpected stdout: %q", extra)
+				}
+				if strings.Contains(stderr.String(), chat) || strings.Contains(stderr.String(), "synthetic attachment:") {
+					t.Error("download diagnostics disclosed private data")
 				}
 			}()
 			p.initialize(t)
@@ -164,9 +185,44 @@ func TestDownloadStdioNativePipes(t *testing.T) {
 					t.Fatalf("%s data = %q, %v", fixture, data, err)
 				}
 			}
-			if !enabled && owner.started.Load() != 0 {
-				t.Fatal("disabled download reached account")
+			wantAdmissions := int32(0)
+			if enabled {
+				wantAdmissions = int32(len(fixtures))
+				entries, err := os.ReadDir(filepath.Join(dir, "downloads"))
+				if err != nil || len(entries) != 4 {
+					t.Fatalf("expected only the four complete entries: %v, %v", entries, err)
+				}
+			}
+			if owner.started.Load() != wantAdmissions || owner.requestN.Load() != 0 {
+				t.Fatal("unexpected download admissions or pairing workflow")
 			}
 		})
 	}
+}
+
+func TestDownloadNotAvailableOutsideEmbeddedStdio(t *testing.T) {
+	previous := newOwner
+	t.Cleanup(func() { newOwner = previous })
+	owner := &downloadStdioOwner{scriptedOwner: newScriptedOwner()}
+	owner.terminal = make(chan struct{})
+	owner.startHook = func() { close(owner.terminal) }
+	newOwner = func(ownerDeps) (*ownerHandle, error) { return &ownerHandle{owner: owner}, nil }
+	dir := privateDir(t)
+	var out, stderr bytes.Buffer
+	// serve currently has no MCP endpoint; it must neither answer tools/list nor prepare a downloads root.
+	list := `{"jsonrpc":"2.0","id":2,"method":"tools/list"}` + "\n"
+	_ = run([]string{"serve", "--data-dir", dir, "--media-download-enabled=true"}, strings.NewReader(list), &out, &stderr, nil)
+	if !owner.scriptedOwner.started.Load() || owner.requestN.Load() != 0 || out.Len() != 0 {
+		t.Fatalf("unexpected serve behavior: %s", out.String())
+	}
+	wantAbsent(t, filepath.Join(dir, "downloads"))
+	// Proxy is not implemented yet: refusing the flag must not fall back to embedded stdio.
+	newOwner = func(ownerDeps) (*ownerHandle, error) {
+		t.Fatal("--connect fell back to embedded stdio")
+		return nil, nil
+	}
+	if code := run([]string{"stdio", "--data-dir", dir, "--connect", "http://127.0.0.1:1"}, strings.NewReader(list), io.Discard, io.Discard, nil); code != exitUsage {
+		t.Fatalf("unsupported --connect exit = %d", code)
+	}
+	wantAbsent(t, filepath.Join(dir, "downloads"))
 }

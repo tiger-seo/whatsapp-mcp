@@ -299,7 +299,11 @@ type stdioPeer struct {
 }
 
 func newStdioPeer(t *testing.T) *stdioPeer {
-	p := &stdioPeer{cooperativeStreams: newCooperativeStreams(t), frames: make(chan []byte, 16)}
+	return newStdioPeerWith(newCooperativeStreams(t))
+}
+
+func newStdioPeerWith(streams *cooperativeStreams) *stdioPeer {
+	p := &stdioPeer{cooperativeStreams: streams, frames: make(chan []byte, 16)}
 	go func() {
 		defer close(p.frames)
 		r := bufio.NewReader(p.output)
