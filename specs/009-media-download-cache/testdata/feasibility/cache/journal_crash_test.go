@@ -15,7 +15,7 @@ import (
 
 const journalChildEnv = "WA_CACHE_JOURNAL_CRASH_CHILD"
 
-func TestWindowsSQLiteFillAndRemovalCrashMatrix(t *testing.T) {
+func TestSQLiteFillAndRemovalCrashMatrix(t *testing.T) {
 	for _, step := range []string{"fill-reserved", "fill-unowned", "fill-staged", "fill-verified", "fill-renamed", "fill-ready", "fill-removing", "fill-removed"} {
 		t.Run(step, func(t *testing.T) {
 			dir := fixtureRoot(t)
@@ -73,7 +73,7 @@ func TestWindowsSQLiteFillAndRemovalCrashMatrix(t *testing.T) {
 
 // The child uses only a private synthetic directory. Its names and bytes are
 // test identifiers, not proof that a real cache object is safe to mutate.
-func TestWindowsSQLiteJournalCrashMatrix(t *testing.T) {
+func TestSQLiteJournalCrashMatrix(t *testing.T) {
 	for _, checkpoint := range []string{"reserved", "staged", "verified", "old-moved", "new-moved", "committed", "old-removed"} {
 		t.Run(checkpoint, func(t *testing.T) {
 			dir := fixtureRoot(t)
@@ -135,7 +135,7 @@ func killJournalChild(t *testing.T, dir, checkpoint string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := osexec.CommandContext(ctx, exe, "-test.run=^TestWindowsSQLiteJournalCrashChild$")
+	cmd := osexec.CommandContext(ctx, exe, "-test.run=^TestSQLiteJournalCrashChild$")
 	cmd.Env = append(os.Environ(), journalChildEnv+"="+checkpoint)
 	cmd.Dir = dir
 	cmd.Stderr = os.Stderr
@@ -154,7 +154,7 @@ func killJournalChild(t *testing.T, dir, checkpoint string) {
 	}
 }
 
-func TestWindowsSQLiteJournalCrashChild(t *testing.T) {
+func TestSQLiteJournalCrashChild(t *testing.T) {
 	step := os.Getenv(journalChildEnv)
 	if step == "" {
 		return

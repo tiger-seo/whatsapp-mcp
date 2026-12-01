@@ -219,6 +219,64 @@ jobs:
           echo "passed: $(grep -cE '^\s*--- PASS' send-paths.log)  skipped: $(grep -cE '^\s*--- SKIP' send-paths.log)  failed: $(grep -cE '^\s*--- FAIL' send-paths.log)"
           grep -E 'not verified|allowed directory' send-paths.log || true
 
+  feasibility-009:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/009-media-download-cache'
+    name: feasibility-009 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Native feasibility probes
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+          GOFLAGS: '-p=1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/feasibility-009"
+          logs="$RUNNER_TEMP/feasibility-009"
+          {
+            echo "commit=$GITHUB_SHA date=$(date -u +%FT%TZ)"
+            go version
+            go env GOOS GOARCH CGO_ENABLED
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              pwsh -NoProfile -Command '$p = [IO.Path]::GetTempPath(); $d = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($p)); $u = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()); "temp=$p filesystem=$($d.DriveFormat) elevated=$($u.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"'
+            else
+              tmp=${TMPDIR:-/tmp}
+              echo "temp=$tmp euid=$(id -u)"
+              if sudo -n true; then echo 'passwordless_sudo=yes'; else echo 'passwordless_sudo=no'; fi
+              if [[ "$RUNNER_OS" == Linux ]]; then
+                findmnt -n -o FSTYPE -T "$tmp"
+              else
+                diskutil info "$(df -P "$tmp" | awk 'NR==2 {print $1}')"
+              fi
+            fi
+          } > "$logs/environment.log" 2>&1
+          cat "$logs/environment.log"
+          p=./specs/009-media-download-cache/testdata/feasibility
+          vet=0
+          tests=0
+          go vet "$p/network" "$p/private" "$p/cache" > "$logs/vet.log" 2>&1 || vet=$?
+          cat "$logs/vet.log"
+          echo "go_vet_exit=$vet" >> "$logs/exits.log"
+          go test -count=1 -v -timeout 20m "$p/network" "$p/private" "$p/cache" > "$logs/test.log" 2>&1 || tests=$?
+          cat "$logs/test.log"
+          echo "go_test_exit=$tests" >> "$logs/exits.log"
+          cat "$logs/exits.log"
+          if [[ "$vet" != 0 ]]; then exit "$vet"; fi
+          exit "$tests"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: feasibility-009-${{ matrix.os }}
+          path: ${{ runner.temp }}/feasibility-009/*.log
+          if-no-files-found: error
+
   # The converter tests against a real ffmpeg, installed the way users install it. On Windows the package manager
   # puts a launcher on PATH that starts the real program, which the converter must still be able to stop.
   ffmpeg:
