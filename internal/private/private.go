@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Error says why a path is not private, and how the operator can fix it. Its text does not repeat the path,
@@ -20,6 +21,28 @@ func (e *Error) Error() string {
 		return e.Problem
 	}
 	return e.Problem + "; " + e.Fix
+}
+
+// RemedyTemplate omits the actual path in remediation rendered to an MCP caller.
+func RemedyTemplate(err error) string {
+	var e *Error
+	if !errors.As(err, &e) {
+		return ""
+	}
+	for _, command := range []string{"chmod 700", "chmod 600", "chmod go-w", "chmod -N"} {
+		if strings.HasPrefix(e.Fix, "run: "+command+" ") {
+			return "run: " + command + " '/path/to/private-cache-item'"
+		}
+	}
+	if strings.HasPrefix(e.Fix, "run: icacls ") {
+		if i := strings.LastIndex(e.Fix, " /inheritance:r"); i >= 0 {
+			return `run in cmd.exe: icacls "C:\path\to\private-cache-item"` + e.Fix[i:]
+		}
+	}
+	if strings.HasPrefix(e.Fix, "use one this user created, or take ownership with: takeown /f ") {
+		return `run in cmd.exe: takeown /f "C:\path\to\private-cache-item"`
+	}
+	return ""
 }
 
 var (

@@ -538,6 +538,10 @@ func runStdio(cmd *command, args []string, s *streams) int {
 			return oh, true
 		}
 		server.RegisterSendTools(sender, sendClock)
+		downloads := media.OpenDownloads(ctx, media.DownloadOptions{Enabled: cfg.MediaDownloadEnabled, DataDir: cfg.DataDir,
+			Store: st, Port: wa.DownloadPortOf(oh.owner), Log: logger})
+		lc.addStop("downloads", func(context.Context) error { return downloads.Close() })
+		server.RegisterDownloadTool(downloads)
 		session, err := server.ConnectStdio(ctx, s.stdin, s.stdout)
 		if err != nil {
 			if ctx.Err() != nil {

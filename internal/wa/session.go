@@ -166,6 +166,7 @@ func OpenSession(cfg SessionConfig) (*Session, error) {
 		mediaBase = cfg.MediaHTTP.Transport
 	}
 	s.mediaClient = newMediaHTTPClient(s.fence.RoundTripper(mediaBase))
+	s.mediaClient.Transport.(*mediaTransport).attachment = newDownloadHTTP(s.fence, cfg.downloadHTTP)
 	client.SetMediaHTTPClient(s.mediaClient)
 	client.SetPreLoginHTTPClient(s.fence.HTTPClient(cfg.PreLoginHTTP))
 	client.SetWebsocketHTTPClient(s.fence.HTTPClient(cfg.WebsocketHTTP))

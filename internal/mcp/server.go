@@ -19,7 +19,8 @@ type Server struct {
 	// clock times the guards' tool deadlines. RegisterSendTools replaces it with the send service's.
 	clock sendapi.Clock
 	// sends records that the send tools are registered.
-	sends bool
+	sends     bool
+	downloads bool
 
 	// mu is held for writing while a session connects, so a handler finds its guard once it can run at all.
 	mu     sync.RWMutex
@@ -56,7 +57,7 @@ func NewServer(latch *SDKErrorLatch, diagnostics *Diagnostics) *Server {
 			if method != "tools/call" || err != nil || !isCall || call.Params == nil || !isResult || toolResult == nil || !toolResult.IsError {
 				return result, err // Protocol errors are audited by the connection guard.
 			}
-			if diagnosticToolIdentity(call.Params.Name).send() {
+			if diagnosticToolIdentity(call.Params.Name).send() || call.Params.Name == "download_media" {
 				return result, nil // A send handler records its attempt itself.
 			}
 			event, category := DiagnosticFailed, DiagnosticInternal
@@ -132,7 +133,7 @@ func (s *Server) Connect(ctx context.Context, transport sdk.Transport) (*ServerS
 	var guard *guardedConnection
 	s.mu.Lock()
 	ss, err := s.sdk.Connect(ctx, guardedTransport{
-		inner: transport, reporter: s.diagnostics, clock: s.clock, sends: s.sends,
+		inner: transport, reporter: s.diagnostics, clock: s.clock, sends: s.sends, downloads: s.downloads,
 		attach: func(g *guardedConnection) { guard = g },
 	}, nil)
 	if err == nil {

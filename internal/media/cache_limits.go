@@ -22,6 +22,7 @@ const (
 type cacheSlot struct {
 	mu     sync.Mutex
 	active *cacheOperation
+	sweep  *cacheSweep
 }
 
 type cacheOperation struct {
@@ -35,6 +36,14 @@ type cacheOperation struct {
 func (s *cacheSlot) try(parent context.Context, now, deadline time.Time) (*cacheOperation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.sweep != nil && s.sweep.latch() {
+		return nil, downloadapi.Busy
+	}
+	return s.acquire(parent, now, deadline)
+}
+
+// acquire is called under mu. A due sweep uses it without the download gate.
+func (s *cacheSlot) acquire(parent context.Context, now, deadline time.Time) (*cacheOperation, error) {
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
@@ -59,6 +68,9 @@ func (op *cacheOperation) release() {
 	if s.active == op {
 		clear(op.buffer[:])
 		s.active = nil
+		if s.sweep != nil && s.sweep.latch() {
+			s.sweep.notify()
+		}
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/tiger-seo/whatsapp-mcp/internal/media/downloadapi"
 	"github.com/tiger-seo/whatsapp-mcp/internal/media/sendapi"
 )
 
@@ -55,12 +56,13 @@ const (
 	DiagnosticSendMessage
 	DiagnosticSendFile
 	DiagnosticSendAudio
+	DiagnosticDownloadMedia
 )
 
 // send reports a send tool.
 func (t DiagnosticTool) send() bool { return t >= DiagnosticSendMessage && t <= DiagnosticSendAudio }
 
-var diagnosticToolNames = [...]string{"unknown", "list_chats", "get_chat", "search_contacts", "get_direct_chat_by_contact", "get_contact_chats", "list_messages", "get_message_context", "get_last_interaction", "send_message", "send_file", "send_audio_message"}
+var diagnosticToolNames = [...]string{"unknown", "list_chats", "get_chat", "search_contacts", "get_direct_chat_by_contact", "get_contact_chats", "list_messages", "get_message_context", "get_last_interaction", "send_message", "send_file", "send_audio_message", "download_media"}
 
 const (
 	DiagnosticCategoryUnknown DiagnosticCategory = iota
@@ -101,10 +103,14 @@ const (
 	DiagnosticSendRecordMissing
 	DiagnosticSendAttempt
 	DiagnosticSendSweepFailed
+	DiagnosticDownloadAttempt
+	DiagnosticDownloadRecoveryFailed
+	DiagnosticDownloadAbortFailed
+	DiagnosticDownloadSweepFailed
 	diagnosticEventCount
 )
 
-var diagnosticNames = [...]string{"warning", "history_incomplete", "receive_overload", "denied", "failed", "terminal_fault", "human_failure", "diagnostic_delivery_failed", "ingest_failed", "messages_dropped", "quiet_stop_failed", "owner_drain_failed", "run_guard_recovery_required", "run_guard_clear_failed", "revocation_cleanup_failed", "repair_incomplete", "repair_begin_failed", "repair_clear_rejected", "repair_replay_failed", "lid_merge_failed", "version_refresh_failed", "reconnect_denied", "connect_timeout", "registration_decode_failed", "registration_encode_failed", "send_record_missing", "send_attempt", "send_sweep_failed"}
+var diagnosticNames = [...]string{"warning", "history_incomplete", "receive_overload", "denied", "failed", "terminal_fault", "human_failure", "diagnostic_delivery_failed", "ingest_failed", "messages_dropped", "quiet_stop_failed", "owner_drain_failed", "run_guard_recovery_required", "run_guard_clear_failed", "revocation_cleanup_failed", "repair_incomplete", "repair_begin_failed", "repair_clear_rejected", "repair_replay_failed", "lid_merge_failed", "version_refresh_failed", "reconnect_denied", "connect_timeout", "registration_decode_failed", "registration_encode_failed", "send_record_missing", "send_attempt", "send_sweep_failed", "download_attempt", "download_cache_recovery_failed", "download_cache_abort_failed", "download_cache_sweep_failed"}
 
 type diagnosticRecord struct {
 	data     []byte
@@ -251,6 +257,16 @@ func (d *Diagnostics) ReportAudit(event DiagnosticEvent, tool DiagnosticTool, ca
 		category = DiagnosticCategoryUnknown
 	}
 	return d.report(event, " tool="+diagnosticToolNames[tool]+" category="+categories[category])
+}
+
+func (d *Diagnostics) ReportDownload(code downloadapi.Code) bool {
+	if code == "" {
+		return d.report(DiagnosticDownloadAttempt, " tool=download_media outcome=ok")
+	}
+	if downloadMessages[code] == "" {
+		code = downloadapi.LocalIO
+	}
+	return d.report(DiagnosticDownloadAttempt, " tool=download_media outcome="+string(code))
 }
 
 // sendSucceeded is the reason of a send attempt that ended in success.

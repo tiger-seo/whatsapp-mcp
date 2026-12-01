@@ -228,3 +228,20 @@ All three native foundation jobs exited successfully, including the updated APFS
 The regular suites and real ffmpeg jobs passed on Linux, macOS, and Windows, as did the check job.
 The scheduled heavy store job was skipped on this push. This verifies the APFS fixture and Linux stdio
 regression together on the same commit.
+
+## Phase 3 Checkpoint (Open)
+
+2026-12-01 UTC, uncommitted working tree based on `2a1971a`, Go 1.27.4, `CGO_ENABLED=0`,
+native Windows/amd64 on NTFS. All account and transport fixtures were synthetic.
+
+| Command | Result |
+| --- | --- |
+| `go test -count=1 -run 'TestDownload' ./internal/media ./internal/mcp ./internal/wa ./cmd/whatsapp-mcp` | Exit 0: four packages. Four attachment types matched byte-for-byte through guarded SDK memory and native stdio pipes. Simulator cases exercised valid and failed authentication, response-policy rejection, retry reset, the three-GET ceiling and retirement during transfer. Absence reconciliation preserved a present entry and reclaimed an absent LID orphan; due-latch unit tests refused competing callers. |
+| `go vet ./...`, `go mod verify`, `gofmt -l .`, `git diff --check` | Exit 0 for each; no formatting or whitespace findings. |
+| `go test ./... -count=1 -timeout 30m` | Not passing: `TestMCPMessageAcceptanceScale` timed out at 5 s in the `sparse_needle` and `not-present` cases. The CLI, config, media and private packages reported passing. |
+| `go test ./internal/mcp -run ^TestMCPMessageAcceptanceScale$ -count=1 -timeout 5m` | Exit 0 in isolation, 37.156 s. This does not replace a clean full-suite run. |
+
+Not yet verified for Phase 3: the complete blocked-state and side-effect matrix (T013), exact transfer budget and
+failed-retry live-heap measurements and retirement during discovery (T014), explicit non-stdio negative wiring
+coverage (T015), and full-cache recovery and production maintenance cadence under sustained requests (T021).
+Native Linux/ext4 and macOS/APFS Phase 3 tests and real-account acceptance were not run. This is not a release checkpoint.

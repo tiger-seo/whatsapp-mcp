@@ -184,6 +184,8 @@ type SessionConfig struct {
 	WebsocketHTTP *http.Client
 	// MediaHTTP, when set, supplies the transport of the media and history download client; tests only.
 	MediaHTTP *http.Client
+	// downloadHTTP supplies only a fixture dialer and root CA; tests only.
+	downloadHTTP *http.Transport
 	// ReconcileFrom is the cursor of an unfinished startup LID reconciliation, for the first generation only.
 	ReconcileFrom *LIDCursor
 	// RepairSlot is the owner-wide slot for owner-invoked app-state calls; nil gives the session its own.

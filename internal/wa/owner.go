@@ -164,7 +164,7 @@ type genState struct {
 	handover bool // guarded by connectionOwner.mu
 	// repairDone is non-nil once this generation's repair pass was started; it closes when the pass ends.
 	repairDone chan struct{} // guarded by connectionOwner.mu
-	// sends counts the admitted send calls; sendsRunning is the same count, readable under connectionOwner.mu. No
+	// sends counts admitted sends and attachment leases; sendsRunning is readable under connectionOwner.mu. No
 	// call is admitted once the generation is retiring.
 	sends        sync.WaitGroup
 	sendsRunning int // guarded by connectionOwner.mu

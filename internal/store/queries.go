@@ -946,21 +946,30 @@ func (s *Store) GetMessageByID(ctx context.Context, id string) (MessageView, err
 	return out, err
 }
 
+// MediaIdentifiers applies the same identifier rules as MediaInfo before any store access.
+func MediaIdentifiers(chatJID, id string) (string, error) {
+	chat, err := parseChatJID("chat_jid", chatJID)
+	if err != nil {
+		return "", err
+	}
+	if err := validateID("id", id); err != nil {
+		return "", err
+	}
+	return chat.String(), nil
+}
+
 // MediaInfo returns a media message with what a download of its media needs. A message without media is
 // ErrNotMedia.
 func (s *Store) MediaInfo(ctx context.Context, chatJID, id string) (MessageView, MediaMeta, error) {
-	chat, err := parseChatJID("chat_jid", chatJID)
+	chat, err := MediaIdentifiers(chatJID, id)
 	if err != nil {
-		return MessageView{}, MediaMeta{}, s.report(newOpID(), err)
-	}
-	if err := validateID("id", id); err != nil {
 		return MessageView{}, MediaMeta{}, s.report(newOpID(), err)
 	}
 	var view MessageView
 	var meta MediaMeta
 	err = s.snapshot(ctx, "MediaInfo", func(ctx context.Context, q querier) error {
 		var err error
-		if view, err = getMessage(ctx, q, chat.String(), id); err != nil {
+		if view, err = getMessage(ctx, q, chat, id); err != nil {
 			return err
 		}
 		if view.MediaType == "" {
@@ -970,7 +979,7 @@ func (s *Store) MediaInfo(ctx context.Context, chatJID, id string) (MessageView,
 		var length sql.NullInt64
 		err = q.QueryRowContext(ctx,
 			`SELECT media_url, media_direct_path, media_key, file_sha256, file_enc_sha256, file_length, mime_type, file_name `+
-				`FROM messages WHERE chat_jid = ? AND id = ?`, chat.String(), id).
+				`FROM messages WHERE chat_jid = ? AND id = ?`, chat, id).
 			Scan(&url, &path, &meta.MediaKey, &meta.FileSHA256, &meta.FileEncSHA256, &length, &mime, &name)
 		if err != nil {
 			return err
