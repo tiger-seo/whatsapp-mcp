@@ -91,9 +91,10 @@ func (s *DownloadService) sweepIfDue(ctx context.Context, w *cacheSweep) time.Du
 	} else {
 		w.cursor = store.MediaCacheCursor{}
 	}
+	wait := max(time.Nanosecond, w.due.Sub(w.now()))
 	slot.mu.Unlock()
 	op.release()
-	return max(time.Nanosecond, w.due.Sub(w.now()))
+	return wait
 }
 
 func (s *DownloadService) sweepAbsent(op *cacheOperation, w *cacheSweep) bool {
