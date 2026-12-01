@@ -27,6 +27,8 @@ type DownloadOptions struct {
 	Store   DownloadStore
 	Port    downloadapi.Port
 	Log     *slog.Logger
+	// SweepNow controls maintenance cadence, not I/O deadlines or cache age.
+	SweepNow func() time.Time
 }
 
 type DownloadService struct {
@@ -102,12 +104,36 @@ func (s *DownloadService) Download(ctx context.Context, chat, id string, admitte
 		return "", cacheDiskError(err)
 	}
 	key := store.MediaCacheKey{ChatJID: view.ChatJID, MessageID: id, MediaType: view.MediaType}
-	if err = s.journal.check(op, key, true); err != nil {
+	switch key.MediaType {
+	case "image", "video", "audio", "document":
+	default:
+		return "", downloadapi.NotMedia
+	}
+	if err = s.journal.check(op, key, false); err != nil {
 		return "", err
 	}
-	// Reuse and replacement are separate operations. Never fill over an existing row.
-	if _, err = s.options.Store.MediaCacheEntry(op.ctx, key); !errors.Is(err, store.ErrNotFound) {
-		return "", errors.Join(downloadapi.LocalIO, err)
+	var before store.MediaCacheEntry
+	entry, err := s.options.Store.MediaCacheEntry(op.ctx, key)
+	if err == nil {
+		if entry.Key != key {
+			return "", downloadapi.LocalIO
+		}
+		path, absent, err := s.inspectReady(op, entry, meta)
+		if path != "" || err != nil {
+			return path, err
+		}
+		if absent {
+			if err := s.forgetAbsent(op, entry); err != nil {
+				return "", err
+			}
+		} else {
+			before = entry
+		}
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return "", errors.Join(cacheDiskError(err), err)
+	}
+	if err := s.journal.check(op, key, true); err != nil {
+		return "", err
 	}
 	src, err := downloadSource(view.MediaType, meta)
 	if err != nil {
@@ -121,14 +147,21 @@ func (s *DownloadService) Download(ctx context.Context, chat, id string, admitte
 	allocated := (body + cluster - 1) / cluster * cluster
 	row := store.MediaCacheEntry{Key: key, Digest: cacheKeyDigest(key), State: store.CacheReserved,
 		Object: store.MediaCacheObject{Bytes: src.PlaintextBytes, Hash: src.PlaintextSHA256, Allocation: allocated + 2*cluster + 2*record}}
-	if f, err := s.journal.open(op, cacheFinalName(row), [80]byte{}); f != nil || err != nil {
-		if f != nil {
-			_ = f.Close()
+	if before.State == store.CacheReady {
+		row.Previous = before.Object
+	} else {
+		if f, err := s.journal.open(op, cacheFinalName(row), [80]byte{}); f != nil || err != nil {
+			if f != nil {
+				_ = f.Close()
+			}
+			return "", errors.Join(downloadapi.LocalIO, err)
 		}
-		return "", errors.Join(downloadapi.LocalIO, err)
 	}
 	if s.options.Port == nil {
 		return "", downloadapi.ConnectionUnavailable
+	}
+	if err := op.ctx.Err(); err != nil {
+		return "", err
 	}
 	lease, err := s.options.Port.AcquireDownload(op.ctx)
 	if err != nil {
@@ -139,19 +172,23 @@ func (s *DownloadService) Download(ctx context.Context, chat, id string, admitte
 	// the original deadline and never after surrendering the slot or lease.
 	work := &cacheOperation{slot: op.slot, ctx: lease.Context()}
 	defer clear(work.buffer[:])
-	budget, err := s.journal.reserve(work, store.MediaCacheEntry{}, row, allocated)
+	budget, err := s.journal.reserve(work, before, row, allocated)
 	if err != nil && !s.journal.blocked {
 		return "", err
 	}
 	published := false
+	cleanup := func() {
+		cleanupCtx, cancel := context.WithDeadline(context.WithoutCancel(op.ctx), admitted.Add(cacheDownloadTime))
+		defer cancel()
+		cleanupOp := &cacheOperation{slot: op.slot, ctx: cleanupCtx}
+		defer clear(cleanupOp.buffer[:])
+		if err := s.journal.abort(cleanupOp, key); err != nil && s.options.Log != nil {
+			s.options.Log.Warn("download cache cleanup left journal work", "event", "download_cache_abort_failed")
+		}
+	}
 	defer func() {
 		if !published {
-			cleanupCtx, cancel := context.WithDeadline(context.WithoutCancel(op.ctx), admitted.Add(cacheDownloadTime))
-			defer cancel()
-			work.ctx = cleanupCtx
-			if err := s.journal.abort(work, key); err != nil && s.options.Log != nil {
-				s.options.Log.Warn("download cache abort left journal work", "event", "download_cache_abort_failed")
-			}
+			cleanup()
 		}
 	}()
 	if err != nil {
@@ -174,16 +211,38 @@ func (s *DownloadService) Download(ctx context.Context, chat, id string, admitte
 	if err != nil {
 		return "", err
 	}
-	err = s.journal.publish(work, row, f, time.Now())
+	if before.State == store.CacheReady {
+		err = s.journal.replace(work, row, f)
+	} else {
+		err = s.journal.publish(work, row, f, time.Now())
+	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return "", downloadapi.MessageNotFound
 	case errors.Is(err, store.ErrMediaCacheChanged):
 		return "", downloadapi.MediaChanged
+	case errors.Is(err, downloadapi.VerificationFailed):
+		return "", err
 	case err != nil:
 		return "", errors.Join(cacheDiskError(err), err)
 	}
 	published = true
+	if before.State == store.CacheReady {
+		// Replay must reopen both objects; close the publication handle first.
+		if err := f.Close(); err != nil {
+			cleanup()
+			return "", errors.Join(cacheDiskError(err), err)
+		}
+		cleanup()
+		if err := work.ctx.Err(); err != nil {
+			return "", err
+		}
+		f, err = s.journal.files.OpenCacheFile(cacheFinalName(row), row.Object.Evidence, false)
+		if err != nil {
+			return "", errors.Join(cacheDiskError(err), err)
+		}
+		defer f.Close()
+	}
 	if err := work.ctx.Err(); err != nil {
 		return "", err
 	}

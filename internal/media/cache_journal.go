@@ -185,6 +185,11 @@ func (j *cacheJournal) abort(op *cacheOperation, key store.MediaCacheKey) error 
 	}
 	row, err := j.db.MediaCacheEntry(op.ctx, key)
 	if err == nil && (row.State != store.CacheReady || row.Previous != (store.MediaCacheObject{})) {
+		if row.State == store.CacheReady {
+			// The commit is confirmed. A cleanup failure blocks fills, not
+			// independent verification of the new ready file.
+			j.key = store.MediaCacheKey{}
+		}
 		err = j.replay(op, row)
 	} else if errors.Is(err, store.ErrNotFound) || err == nil {
 		// Respect a confirmed commit, but do not clear a blocker while an
@@ -265,6 +270,9 @@ func (j *cacheJournal) recoverFor(ctx context.Context, limit time.Duration) (err
 		return err
 	}
 	j.unknown, j.key = false, row.Key
+	if row.State == store.CacheReady {
+		j.key = store.MediaCacheKey{} // Only committed rollback cleanup remains.
+	}
 	return j.replay(op, row)
 }
 

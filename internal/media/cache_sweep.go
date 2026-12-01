@@ -43,6 +43,9 @@ func (s *DownloadService) startSweep(ctx context.Context) {
 	ctx, s.stop = context.WithCancel(ctx)
 	s.done = make(chan struct{})
 	w := &cacheSweep{now: time.Now, wake: make(chan struct{}, 1)}
+	if s.options.SweepNow != nil {
+		w.now = s.options.SweepNow
+	}
 	s.journal.slot.sweep = w
 	s.sweepIfDue(ctx, w) // The first bounded batch runs before serving.
 	go func() {
@@ -76,7 +79,7 @@ func (s *DownloadService) sweepIfDue(ctx context.Context, w *cacheSweep) time.Du
 		slot.mu.Unlock()
 		return wait
 	}
-	now := w.now()
+	now := time.Now()
 	op, err := slot.acquire(ctx, now, now.Add(cacheSweepTime))
 	slot.mu.Unlock()
 	if err != nil {

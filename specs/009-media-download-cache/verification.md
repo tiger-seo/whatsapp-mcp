@@ -262,3 +262,21 @@ The serial full-suite rerun started while acceptance tests were being added. It 
 Phase 3 implementation; the focused runs above separately cover the final acceptance additions. Together with the
 combined store/cache WAL and disk-headroom checks, this closes T021 on Windows. Native Linux/ext4 and macOS/APFS
 Phase 3 tests and real-account acceptance were not run. This is not a release checkpoint.
+
+## Phase 4 Checkpoint
+
+2026-12-01 UTC, working tree based on `3409cf2`, Go 1.27.4, `CGO_ENABLED=0`, native Windows/amd64 on NTFS.
+All media, messages and account operations were synthetic.
+
+| Task | Command | Result |
+| --- | --- | --- |
+| T022, T024 | `go test -count=1 -v -run '^TestDownloadCacheGuardedReuse$' ./internal/mcp` | Exit 0 on the Phase 4 implementation. Against the Phase 3 service, the first repeated request returned `local_io` (exit 1). All 20 sequential hits on one 1 MiB attachment returned the same path, including 10 offline, with no further account admission. In the isolated run, 19 of 20 completed within 1 s (fastest 19.94 ms, slowest 2.129 s). A separate focused run measured 20 of 20 (fastest 9.00 ms, slowest 16.05 ms). |
+| T022-T025 | `go test -p 1 -count=1 -timeout 5m -run '^TestDownload' ./internal/media ./internal/mcp ./internal/wa ./cmd/whatsapp-mcp` | Exit 0 in all four packages. Same-key and distinct-key overlap, due maintenance and active maintenance refused requests before lookup, cache mutation or account admission. Two equal-timestamp document messages in distinct chats retained only their separate verified files, independent of the sender filename. |
+| T023-T025 | `go test -count=1 -run '^TestDownload(Hit\|Replacement\|CacheGuardedReuse)' ./internal/media ./internal/mcp` | Exit 0. Covered missing-file refetch, integrity and unsafe-object refusal, optional length and transport-only changes, association races and LID merges. Replacement preserved the old bytes and timestamp on failure, cancellation and a second association change. An ambiguous commit was resolved by the durable row. A refused post-commit cleanup write retained the rollback charge but did not make the verified new file ineligible. |
+| T025 | `TestDownloadReplacementProcessReplay` in the above runs | Four child processes were killed after the old move, after the new move, just before the committing write, and just after commit. Both charges survived each interruption. Recovery kept the original bytes and timestamp in the first three cases and the new file in the last, then cleared the rollback charge and work names. This is process-crash evidence, not power-loss evidence. |
+| Static | `go vet ./...`, `go mod verify`, `gofmt -l .`, `git diff --check` | Exit 0; module checksums verified and no diagnostics or formatting differences. |
+| Full regression | `go test -p 1 ./... -count=1 -timeout 30m` | Not passing. Five `TestMCPPipeNative` cases timed out waiting for `stdin-entered`; MCP, media, private and the other packages reported before the run was stopped passed. No complete full-suite result. |
+| CLI follow-up | `go test -count=1 -v -run '^TestMCPPipeNative$/^(all_blocked_stdout\|closed_stdout\|client_cancel\|stderr_blocked_operation\|stderr_blocked_drain)$' ./cmd/whatsapp-mcp` | Exit 0; all five passed on retry (54.26 s). Before this retry, `closed_stdout` timed out once in isolation on the working tree and passed once on an archived `3409cf2` baseline. The cause was not established, and the selected rerun does not replace a passing full suite. |
+
+Native Linux/ext4, macOS/APFS, and real-account behavior were not verified for this phase. Retention and the release
+acceptance matrix are later tasks.
