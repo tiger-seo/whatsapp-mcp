@@ -108,6 +108,41 @@ func TestMediaCacheQuota(t *testing.T) {
 	}
 }
 
+func TestMediaCacheListingAdvancesPastInvalidRow(t *testing.T) {
+	ctx := context.Background()
+	st, _ := openTest(t, newDataDir(t))
+	chat := phoneJID("491511000001")
+	err := st.write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `WITH RECURSIVE ids(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM ids WHERE i < ?)
+INSERT INTO media_cache (`+mediaCacheFields+`)
+SELECT ?, printf('entry-%04d', i) || CASE WHEN i = ? THEN char(1) ELSE '' END,
+ 'image', CAST(printf('%032d', i) AS BLOB), 'ready', 1, 1, zeroblob(32),
+ CAST('a' || hex(zeroblob(39)) || 'a' AS BLOB), 1, 0, 0, zeroblob(32), zeroblob(80), 0 FROM ids`,
+			MediaCacheBatchSize+1, chat, MediaCacheBatchSize)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.ListMediaCache(ctx, MediaCacheCursor{})
+	if err != nil || len(rows) != MediaCacheBatchSize {
+		t.Fatalf("first page length = %d, err = %v", len(rows), err)
+	}
+	for _, row := range rows[:len(rows)-1] {
+		if row.Err != nil || row.Entry.State != CacheReady {
+			t.Fatalf("valid entry was not usable: %v", row.Err)
+		}
+	}
+	bad := rows[len(rows)-1]
+	if !errors.Is(bad.Err, ErrMediaCacheConflict) || bad.Entry != (MediaCacheEntry{}) {
+		t.Fatalf("invalid row exposed an entry or lost its error: %v", bad.Err)
+	}
+	next, err := st.ListMediaCache(ctx, bad.Cursor)
+	if err != nil || len(next) != 1 || next[0].Err != nil || next[0].Entry.Key.MessageID != "entry-0017" {
+		t.Fatalf("failed to resume after invalid row: %v, %v", next, err)
+	}
+}
+
 func TestMediaCacheSQLiteQuotaAndCollision(t *testing.T) {
 	ctx := context.Background()
 	for _, tt := range []struct {

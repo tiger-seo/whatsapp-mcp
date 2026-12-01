@@ -108,7 +108,7 @@ func scanMediaCache(row interface{ Scan(...any) error }) (MediaCacheEntry, error
 	}
 	if len(digest) != len(e.Digest) || len(hash) != len(e.Object.Hash) || len(mark) != len(e.Object.Evidence) ||
 		len(oldHash) != len(e.Previous.Hash) || len(oldMark) != len(e.Previous.Evidence) || at < 0 || oldAt < 0 {
-		return MediaCacheEntry{}, ErrMediaCacheConflict
+		return MediaCacheEntry{Key: e.Key}, ErrMediaCacheConflict
 	}
 	copy(e.Digest[:], digest)
 	copy(e.Object.Hash[:], hash)
@@ -122,7 +122,7 @@ func scanMediaCache(row interface{ Scan(...any) error }) (MediaCacheEntry, error
 		e.Previous.CachedAt = time.UnixMicro(oldAt).UTC()
 	}
 	if !e.valid() {
-		return MediaCacheEntry{}, ErrMediaCacheConflict
+		return MediaCacheEntry{Key: e.Key}, ErrMediaCacheConflict
 	}
 	return e, nil
 }
@@ -144,32 +144,45 @@ func (s *Store) readMediaCache(ctx context.Context, where string, args ...any) (
 		e, err = scanMediaCache(conn.QueryRowContext(ctx, `SELECT `+mediaCacheFields+` FROM media_cache`+where, args...))
 		return err
 	})
+	if err != nil {
+		return MediaCacheEntry{}, err
+	}
 	return e, err
 }
 
+// MediaCacheCursor is a listing position, not a validated attachment key.
+type MediaCacheCursor struct{ key MediaCacheKey }
+
+type MediaCacheListRow struct {
+	Cursor MediaCacheCursor
+	Entry  MediaCacheEntry
+	// Err identifies a row that must be reported and skipped without a file operation.
+	Err error
+}
+
 // ListMediaCache returns a fixed-size, key-ordered batch strictly after the
-// cursor. A zero cursor starts a pass. It includes removal intents.
-func (s *Store) ListMediaCache(ctx context.Context, after MediaCacheKey) ([]MediaCacheEntry, error) {
-	if after != (MediaCacheKey{}) {
-		if err := after.validate(); err != nil {
-			return nil, err
-		}
-	}
-	var out []MediaCacheEntry
+// cursor. A zero cursor starts a pass. Invalid entries consume one row of the
+// batch and still provide a cursor so a sweep can continue past them.
+func (s *Store) ListMediaCache(ctx context.Context, after MediaCacheCursor) ([]MediaCacheListRow, error) {
+	var out []MediaCacheListRow
 	err := s.read(ctx, "ListMediaCache", func(ctx context.Context, conn *sql.Conn) error {
 		rows, err := conn.QueryContext(ctx, `SELECT `+mediaCacheFields+` FROM media_cache
 WHERE (chat_jid, message_id, media_type) > (?, ?, ?) ORDER BY chat_jid, message_id, media_type LIMIT ?`,
-			after.ChatJID, after.MessageID, after.MediaType, MediaCacheBatchSize)
+			after.key.ChatJID, after.key.MessageID, after.key.MediaType, MediaCacheBatchSize)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			e, err := scanMediaCache(rows)
-			if err != nil {
+			if err != nil && !errors.Is(err, ErrMediaCacheConflict) {
 				return err
 			}
-			out = append(out, e)
+			row := MediaCacheListRow{Cursor: MediaCacheCursor{key: e.Key}, Err: err}
+			if err == nil {
+				row.Entry = e
+			}
+			out = append(out, row)
 		}
 		return rows.Err()
 	})
