@@ -14,7 +14,7 @@ Add the local embedded stdio `download_media` tool. An owner-controlled startup 
 
 **Language/Version**: Go 1.27, toolchain 1.27.4, `CGO_ENABLED=0`.
 
-**Primary Dependencies**: Existing exact `go.mod` pins: go-sdk v1.8.0; whatsmeow fork `bedcf0185245`; modernc SQLite; `x/sys` for native private filesystem controls; existing TOML registry. No new dependency or pin change. [Research](research.md) resolves the integration choices.
+**Primary Dependencies**: Existing exact `go.mod` pins: go-sdk v1.8.0; whatsmeow fork `dc20f32f0d24` (branch `whatsapp-mcp`), moved from `bedcf0185245` by owner decision on 2026-12-01 so that waiting for shared media discovery ends with the caller's context (see [feasibility](feasibility.md)); modernc SQLite; `x/sys` for native private filesystem controls; existing TOML registry. No new dependency. The added fork commit is outside the Fork Acceptance Contract's gated items, like the waiter cleanup listed there, and changes no acknowledgement, retry, history, reconnect or shutdown behaviour. [Research](research.md) resolves the integration choices.
 
 **Storage**: One existing private SQLite database with an embedded cache-index migration; private files beneath `<data dir>/downloads/`. No write to chat history or second database.
 
