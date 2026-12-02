@@ -315,7 +315,7 @@ child events (`partial_stdin_eof`, `all_blocked_stdout`, `stderr_blocked_startup
 `TestMCPMessageAcceptanceScale` (`sparse_needle` and `not-present`) and `TestMessageBudgetContextRows` exceeded
 the 5 s read deadline. `TestSendConvertLimitsStopTheTree/time_limit` did not observe its expected process startup.
 The CLI, MCP and media packages reported `FAIL`; the run was then stopped before all package results returned.
-These failures remain unresolved; the focused pass does not replace the full-suite gate.
+These local failures were not root-caused. The hosted full-suite results below supply the passing regression evidence.
 
 | Criterion | Local evidence and limits |
 | --- | --- |
@@ -332,3 +332,24 @@ handle queries cannot count. Non-default ext4 allocation geometry is not verifie
 its native foundation and regular test jobs passed on all three platforms at `3409cf2`, but the overall run
 failed with a cancelled macOS real-ffmpeg job. It cannot substitute for a current native release matrix or
 an owner code review.
+
+## Hosted Release Validation
+
+[Run 46774781984, attempt 2](https://github.com/tiger-seo/whatsapp-mcp/actions/runs/46774781984/attempts/2)
+finished successfully on 2026-12-02 UTC at `c89f62f`, with Go 1.27.4, `CGO_ENABLED=0` and synthetic fixtures.
+Attempt 1 passed the Windows full suite but failed its separate `TestToolMessageLifecycleActualWALDrain` check:
+the fixture observed 67,108,864 WAL bytes without crossing the drain threshold. The macOS main job was cancelled
+before a runner was assigned; no cause is confirmed. Attempt 2 reran those two jobs without a source change;
+the passing Linux, foundation, build and other jobs were retained from attempt 1.
+
+| Check | Result |
+| --- | --- |
+| `go test -timeout 30m ./...` | Exit 0 on Windows/amd64, Linux/amd64 and macOS/arm64. The main Linux and macOS jobs also passed the native stdio diagnostic shutdown and integrated MCP pipe checks; Windows uses its native pipe tests in the full suite. |
+| `go test -count=1 -timeout 5m -v ./internal/store ./internal/mcp ./cmd/whatsapp-mcp -run '^Test(MCPMessage\|ToolMessage)'` | Exit 0 on all three platforms, including the Windows WAL drain check on rerun. |
+| `.github/scripts/media-cache-foundation.ps1` and `.github/scripts/media-cache-foundation.sh` | Exit 0 on NTFS, ext4 and APFS. Each job requires passing evidence for the nine killed-process recovery checkpoints, blocked-I/O deadline, unrelated-identity denial and disk-full allocation refusal. The Windows script runs `go test`; the Unix script runs native test binaries with `-test.count=1 -test.timeout=5m -test.v -test.run '^(TestCache\|TestDownloadCache)'`, then exercises the separate identity and disk-full fixtures. |
+| Static checks, build targets and converter integration | The check job and all three real-FFmpeg jobs passed. The scheduled heavy store job was skipped on this push. |
+
+This closes T031 and T032 with the local SC-001 through SC-004 evidence above. The Windows WAL failure did not
+reproduce on rerun; that is not a root-cause finding. Power-loss behavior, non-default ext4 allocation geometry,
+killed-process interruption during age removal, and real-account acceptance remain unverified. The owner code
+review has not yet run.
