@@ -65,7 +65,9 @@ func OpenDownloads(ctx context.Context, opts DownloadOptions) *DownloadService {
 	if s.rootErr != nil {
 		// A missing directory with downloads off has nothing to clean; any other
 		// refusal stops fills and age cleanup, so the operator must hear of it.
-		if !errors.Is(s.rootErr, fs.ErrNotExist) && opts.Log != nil {
+		// Ask about the directory itself: the open refuses linked ancestors with
+		// another error even when the directory does not exist.
+		if _, err := os.Lstat(s.path); !errors.Is(err, fs.ErrNotExist) && opts.Log != nil {
 			opts.Log.Warn("download cache directory refused", "event", "download_cache_recovery_failed")
 		}
 		return s

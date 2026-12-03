@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -118,8 +119,11 @@ func TestDownloadFailedAbortRetriedByNextRequest(t *testing.T) {
 // A refused cache directory must be reported at startup; a missing one with
 // downloads off has nothing to clean and stays quiet.
 func TestOpenDownloadsReportsRefusedRoot(t *testing.T) {
-	for _, tc := range []string{"missing", "not-a-directory"} {
+	for _, tc := range []string{"missing", "missing-under-link", "not-a-directory"} {
 		t.Run(tc, func(t *testing.T) {
+			if tc == "missing-under-link" && runtime.GOOS == "windows" {
+				t.Skip("creating a symbolic link needs a privilege on Windows")
+			}
 			dir := journalTestDir(t)
 			cache := filepath.Join(dir, "downloads")
 			if err := os.Remove(cache); err != nil {
@@ -135,8 +139,17 @@ func TestOpenDownloadsReportsRefusedRoot(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = db.Close(context.Background()) })
+			dataDir := dir
+			if tc == "missing-under-link" {
+				// Like macOS's /var -> /private/var: the cache open refuses the
+				// link, but the missing directory is still not worth a warning.
+				dataDir = filepath.Join(filepath.Dir(dir), "link")
+				if err := os.Symlink(dir, dataDir); err != nil {
+					t.Fatal(err)
+				}
+			}
 			var log bytes.Buffer
-			s := OpenDownloads(t.Context(), DownloadOptions{DataDir: dir, Store: db, RetentionDays: 1,
+			s := OpenDownloads(t.Context(), DownloadOptions{DataDir: dataDir, Store: db, RetentionDays: 1,
 				Log: slog.New(slog.NewTextHandler(&log, nil))})
 			t.Cleanup(func() { _ = s.Close() })
 			warned := strings.Contains(log.String(), "download_cache_recovery_failed")
