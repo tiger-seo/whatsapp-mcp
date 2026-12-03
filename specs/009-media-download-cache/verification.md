@@ -1,13 +1,14 @@
 # Feature 009 Verification
 
 Feasibility evidence, accepted limits and the controls moved to implementation tests are in
-[feasibility](feasibility.md#gate-close-out). The foundation is partially implemented; no real account has been used.
+[feasibility](feasibility.md#gate-close-out). The implementation is complete through T032; no real account has been used (T034 is not verified).
 
 ## Owner reviews
 
 | Stage | Date | Commit | Verdict | Owner decision |
 | --- | --- | --- | --- | --- |
 | design | 2026-12-01 | 73cb836 | PASS | |
+| code | 2026-12-03 | b6a24c4 | BLOCK | |
 
 ## Design review findings
 
@@ -353,3 +354,30 @@ This closes T031 and T032 with the local SC-001 through SC-004 evidence above. T
 reproduce on rerun; that is not a root-cause finding. Power-loss behavior, non-default ext4 allocation geometry,
 killed-process interruption during age removal, and real-account acceptance remain unverified. The owner code
 review has not yet run.
+
+## Code review fixes (2026-12-03)
+
+The code review at `b6a24c4` returned `BLOCK`. The fixes address its Medium and two Low findings:
+
+- A miss stops network and publication work 5 s before its 60 s deadline, so the abort runs with time left. If the
+  abort still fails, the next download call retries recovery from the durable row instead of refusing fills until
+  restart. `TestDownloadMissDeadlineLeavesCacheUsable` and `TestDownloadFailedAbortRetriedByNextRequest` cover this;
+  each failed with its half of the fix removed (exit 1: "deadline left fills blocked"; "calls=1 blocked=true
+  err=local_io") and passes with it.
+- A refused `downloads` directory is logged at startup (`download_cache_recovery_failed`); a missing directory with
+  downloads off stays quiet (`TestOpenDownloadsReportsRefusedRoot`, two cases).
+- `OPERATIONS.md` documents that the low-disk guard also stops cleanup, the startup refusal and the deadline cleanup.
+- Replacement stamps its age with the service clock rather than `time.Now()`.
+
+Local checks on Windows/amd64, NTFS, `CGO_ENABLED=0`, on the working tree that became the fix commit:
+
+| Command | Result |
+| --- | --- |
+| `gofmt -l .` | nothing printed |
+| `go vet ./...`; `go vet ./internal/wa/testdata/cmd/session-check` | exit 0; exit 0 |
+| `go mod verify` | exit 0 |
+| five `go build` targets | exit 0 each |
+| `go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...` | exit 0 |
+| `go test ./internal/media -count=1 -run 'TestDownloadMissDeadline\|TestDownloadFailedAbort\|TestOpenDownloadsReportsRefusedRoot' -v` | exit 0, 3 tests (2 subtests) |
+| `go test ./internal/media -count=1 -timeout 15m` | exit 0, 45.7 s |
+| `go test ./... -count=1 -timeout 30m` | **not valid**: drive D: (TEMP) was full, 95 MiB free, below the store's 256 MiB reserve. `cmd/whatsapp-mcp` failed with `free disk space ... is below the reserve` and `low disk space`; the run was stopped. Not verified locally; rerun after freeing space or on hosted CI. |

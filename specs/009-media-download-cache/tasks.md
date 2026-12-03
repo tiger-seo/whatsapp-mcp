@@ -8,13 +8,17 @@ description: "Implementation tasks for Media Download and Cache"
 
 **Format**: `[ID] [P?] [Story?] Description`. `[P]` marks separate files with no unmet dependencies once the stated prerequisite or phase is complete. Paths are relative to the repository root. Write the story tests first and observe the expected failures. Automated work uses temporary private data and synthetic fixtures only; no production account, CDN, or dependency upgrade.
 
-## Current state: Foundation handoff
+## Current state: Code review
 
-T009, T011 and T012 have native evidence on Windows, Linux and macOS. See the [foundation closeout](verification.md#native-foundation-closeout). The journal is not wired into the CLI until T021.
+T001-T032 are done and the cache is wired into `stdio`. The first code review (2026-12-03, `b6a24c4`) returned
+`BLOCK`: a miss that reached its 60 s work deadline had no time left to undo its fill and blocked every later fill
+until restart. The fix stops network and publication work 5 s before the deadline so the abort can run, and the
+next request retries a failed cleanup from the durable row. The same change logs a refused `downloads` directory at
+startup, documents in `OPERATIONS.md` that the low-disk guard also stops cleanup, and stamps replacement with the
+service clock. A new code review is needed before T034 and the pull request.
 
-- **T018/T019:** Pass the same cluster-rounded size to the cache reservation and the native stage allocation. Do not derive separate stage limits for admission, allocation and retry resets.
-- **T012/T019:** After a commit returns an unknown outcome, read the durable journal to check for a leftover reservation row before cleanup or retry. Do not infer absence or delete a candidate file from the commit error alone.
-- **T012/T029:** The low-disk guard blocks the cleanup journal's SQLite writes too. Preserve recoverable journal state and charges on refusal, do not report a successful cleanup, and retry only under the applicable bounded recovery or maintenance policy. Do not bypass the store guard.
+The `media-cache-foundation` CI job runs only on this branch; T005 requires removing it once its evidence is kept,
+which is still to be done before merge.
 
 ## Phase 1: Setup and Feasibility
 
