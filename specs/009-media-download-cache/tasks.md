@@ -18,7 +18,10 @@ startup, documents in `OPERATIONS.md` that the low-disk guard also stops cleanup
 service clock. The second review (`9c7c0e1`) returned `BLOCK` because the retry also re-ran a failed startup
 recovery, which the plan leaves for a restart, and because no full suite or hosted CI covered the fix. The retry now
 runs only after a failed runtime abort and keeps the blocker's scope when it fails. Full-suite and hosted CI evidence
-on the fix commit, then a new code review, are needed before T034 and the pull request.
+on the fix commit followed (run 47189727436). The third review (`9743a9d`) returned `BLOCK`: an abort that started
+after its deadline did not mark itself for retry; it now does. That was the third `BLOCK` of the code stage, so only
+the owner may park later findings. Hosted CI on the fix and a new code review are needed before T034 and the pull
+request.
 
 The `media-cache-foundation` CI job runs only on this branch; T005 requires removing it once its evidence is kept,
 which is still to be done before merge.

@@ -10,6 +10,7 @@ Feasibility evidence, accepted limits and the controls moved to implementation t
 | design | 2026-12-01 | 73cb836 | PASS | |
 | code | 2026-12-03 | b6a24c4 | BLOCK | |
 | code | 2026-12-03 | 9c7c0e1 | BLOCK | |
+| code | 2026-12-03 | 9743a9d | BLOCK | |
 
 ## Design review findings
 
@@ -438,3 +439,12 @@ of `50cc9ff`). Conclusion of attempt 2: success.
 | native media cache foundation, macOS | 1 | cancelled: no hosted macOS arm64 runner acquired; nothing ran |
 | native media cache foundation, macOS | 2 | success; 32 passed, 2 skipped |
 | real ffmpeg, all three | 1 | success |
+
+### Third round (2026-12-03)
+
+The review at `9743a9d` returned `BLOCK`: an abort whose cleanup deadline had already passed returned before it set
+the retry flag, so on that path fills were again refused until restart. The abort now marks the blocker retryable
+before its early return. `TestDownloadAbortPastDeadlineRetried` overruns the cleanup deadline inside the transfer;
+without the fix it fails (exit 1: `overrun abort: blocked=true retry=false`), with it it passes (5.7 s). Windows,
+TEMP on C:, `CGO_ENABLED=0`: `go test ./internal/media -count=1 -timeout 15m` exit 0, 39.7 s, no failures;
+`go vet ./internal/media` exit 0; `gofmt -l internal` printed nothing. Hosted CI on this fix is still to run.
