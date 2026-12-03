@@ -55,11 +55,19 @@ func OpenDownloads(ctx context.Context, opts DownloadOptions) *DownloadService {
 	if opts.Enabled {
 		if err := private.MkdirAll(s.path); err != nil {
 			s.rootErr = err
+			if opts.Log != nil {
+				opts.Log.Warn("download cache directory refused", "event", "download_cache_recovery_failed")
+			}
 			return s
 		}
 	}
 	s.root, s.rootErr = private.OpenCacheRoot(s.path)
 	if s.rootErr != nil {
+		// A missing directory with downloads off has nothing to clean; any other
+		// refusal stops fills and age cleanup, so the operator must hear of it.
+		if !errors.Is(s.rootErr, fs.ErrNotExist) && opts.Log != nil {
+			opts.Log.Warn("download cache directory refused", "event", "download_cache_recovery_failed")
+		}
 		return s
 	}
 	s.journal.db, s.journal.files = opts.Store, s.root
@@ -97,6 +105,13 @@ func (s *DownloadService) Download(ctx context.Context, chat, id string, admitte
 		return "", err
 	}
 	defer op.release()
+	if s.journal.blocked && s.journal.started {
+		// An earlier cleanup ran out of time; retry it from the durable row
+		// instead of refusing fills until restart.
+		if err := s.journal.recover(op); err != nil && s.options.Log != nil {
+			s.options.Log.Warn("download cache cleanup left journal work", "event", "download_cache_abort_failed")
+		}
+	}
 	view, meta, err := s.options.Store.MediaInfo(op.ctx, chat, id)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -170,7 +185,9 @@ func (s *DownloadService) Download(ctx context.Context, chat, id string, admitte
 	if err := op.ctx.Err(); err != nil {
 		return "", err
 	}
-	lease, err := s.options.Port.AcquireDownload(op.ctx)
+	workCtx, cancelWork := context.WithDeadline(op.ctx, admitted.Add(cacheDownloadTime-cacheAbortTime))
+	defer cancelWork()
+	lease, err := s.options.Port.AcquireDownload(workCtx)
 	if err != nil {
 		return "", err
 	}
@@ -219,7 +236,7 @@ func (s *DownloadService) Download(ctx context.Context, chat, id string, admitte
 		return "", err
 	}
 	if before.State == store.CacheReady {
-		err = s.journal.replace(work, row, f)
+		err = s.journal.replace(work, row, f, s.cacheNow())
 	} else {
 		err = s.journal.publish(work, row, f, s.cacheNow())
 	}

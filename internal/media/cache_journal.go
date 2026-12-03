@@ -255,6 +255,12 @@ func (j *cacheJournal) recoverFor(ctx context.Context, limit time.Duration) (err
 	}
 	defer op.release()
 	j.started = true
+	return j.recover(op)
+}
+
+// recover replays the one pending row from its durable state. Startup runs it,
+// and a later operation retries it while a failed cleanup still blocks fills.
+func (j *cacheJournal) recover(op *cacheOperation) (err error) {
 	j.blocked, j.unknown, j.key = true, true, store.MediaCacheKey{}
 	defer func() {
 		if err == nil {

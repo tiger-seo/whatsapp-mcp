@@ -586,6 +586,19 @@ An existing cache gets a bounded batch at startup, then ongoing batches of at mo
 16 MiB of verification reads. An unfinished pass continues after 5 s; a finished pass starts over after 5 min.
 Confirmed-absent files release their quota even with retention set to `0` and downloads disabled.
 
+Cleanup records each removal in the database first, so it stops while the store's disk guard refuses writes
+(below 256 MiB free, until 512 MiB is free again). Age cleanup cannot free the space the guard is waiting for, and
+the log shows `download_cache_sweep_failed` on each batch. Free space elsewhere on the volume, or stop the
+application and remove selected completed cache files as below; later batches resume once writes are allowed.
+
+If the `downloads` directory exists but is refused at startup (not private, a link, or an unsupported
+filesystem), the log shows `download_cache_recovery_failed` and neither fills nor age cleanup run until the
+directory is corrected as described above and the application restarted.
+
+A miss that reaches its 60 s work deadline stops 5 s early so it can undo its partial fill. If that cleanup still
+fails, the log shows `download_cache_abort_failed`, fills return `local_io`, and the next download call retries the
+cleanup before anything else.
+
 1. Stop the MCP client that launches `stdio` and wait for the process to exit. Do not change cache files while
    any process still owns the data directory.
 2. Remove only selected completed cache files you can identify from previous successful `file_path` results.

@@ -17,6 +17,9 @@ const (
 	cacheChunkBytes   = 32 << 10
 	cacheDiskMargin   = 1 << 20
 	cacheDownloadTime = 60 * time.Second
+	// Network and publication stop this long before the download deadline, so
+	// an abort still has time to undo the fill.
+	cacheAbortTime = 5 * time.Second
 )
 
 type cacheSlot struct {

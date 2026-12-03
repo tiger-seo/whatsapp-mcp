@@ -11,7 +11,7 @@ import (
 
 // replace moves only the two journaled objects. The caller closes the handles
 // before replaying the durable outcome, including when commit returns an error.
-func (j *cacheJournal) replace(op *cacheOperation, row store.MediaCacheEntry, stage *os.File) error {
+func (j *cacheJournal) replace(op *cacheOperation, row store.MediaCacheEntry, stage *os.File, at time.Time) error {
 	if err := j.check(op, row.Key, true); err != nil {
 		return err
 	}
@@ -46,6 +46,6 @@ func (j *cacheJournal) replace(op *cacheOperation, row store.MediaCacheEntry, st
 		return err
 	}
 	next := row
-	next.State, next.Object.CachedAt = store.CacheReady, time.Now().UTC().Truncate(time.Microsecond)
+	next.State, next.Object.CachedAt = store.CacheReady, at.UTC().Truncate(time.Microsecond)
 	return j.advance(op, row, next)
 }
