@@ -23,8 +23,9 @@ after its deadline did not mark itself for retry; it now does. That was the thir
 the owner may park later findings. Hosted CI on the fix and a new code review are needed before T034 and the pull
 request.
 
-The `media-cache-foundation` CI job runs only on this branch; T005 requires removing it once its evidence is kept,
-which is still to be done before merge.
+The `media-cache-foundation` CI job runs only on this branch. T005 requires removing it once its evidence is kept;
+by the owner's decision of 2026-12-03 it stays for the pull request, so the code review at `b8f8ccf` remains current,
+and is removed in a follow-up change after merge.
 
 ## Phase 1: Setup and Feasibility
 
