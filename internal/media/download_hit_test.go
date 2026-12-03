@@ -21,8 +21,16 @@ import (
 
 type hitStore struct {
 	*store.Store
-	read   func(context.Context, string, string) (store.MessageView, store.MediaMeta, error)
-	update func(context.Context, store.MediaCacheEntry, store.MediaCacheEntry) error
+	read    func(context.Context, string, string) (store.MessageView, store.MediaMeta, error)
+	update  func(context.Context, store.MediaCacheEntry, store.MediaCacheEntry) error
+	pending func(context.Context) (store.MediaCacheEntry, error)
+}
+
+func (s *hitStore) PendingMediaCache(ctx context.Context) (store.MediaCacheEntry, error) {
+	if s.pending != nil {
+		return s.pending(ctx)
+	}
+	return s.Store.PendingMediaCache(ctx)
 }
 
 func (s *hitStore) MediaInfo(ctx context.Context, chat, id string) (store.MessageView, store.MediaMeta, error) {

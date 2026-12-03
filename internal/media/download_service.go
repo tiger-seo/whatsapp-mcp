@@ -105,10 +105,10 @@ func (s *DownloadService) Download(ctx context.Context, chat, id string, admitte
 		return "", err
 	}
 	defer op.release()
-	if s.journal.blocked && s.journal.started {
-		// An earlier cleanup ran out of time; retry it from the durable row
-		// instead of refusing fills until restart.
-		if err := s.journal.recover(op); err != nil && s.options.Log != nil {
+	if s.journal.retry {
+		// An earlier abort failed; retry it from the durable row instead of
+		// refusing fills until restart.
+		if err := s.journal.retryAbort(op); err != nil && s.options.Log != nil {
 			s.options.Log.Warn("download cache cleanup left journal work", "event", "download_cache_abort_failed")
 		}
 	}

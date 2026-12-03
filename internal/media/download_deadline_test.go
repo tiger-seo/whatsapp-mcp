@@ -146,3 +146,117 @@ func TestOpenDownloadsReportsRefusedRoot(t *testing.T) {
 		})
 	}
 }
+
+// stallAbortFails runs a stalled fill whose abort cannot write, leaving the
+// runtime blocker that later calls retry.
+func stallAbortFails(t *testing.T, s *DownloadService, db *hitStore, p *stallPort, row store.MediaCacheEntry) {
+	t.Helper()
+	p.after = func() {
+		db.update = func(context.Context, store.MediaCacheEntry, store.MediaCacheEntry) error {
+			return errors.New("synthetic journal write failure")
+		}
+	}
+	admitted := time.Now().Add(-(cacheDownloadTime - cacheAbortTime - 300*time.Millisecond))
+	if got, err := s.Download(t.Context(), row.Key.ChatJID, row.Key.MessageID, admitted); got != "" || err == nil {
+		t.Fatalf("stalled fill path=%q err=%v", got, err)
+	}
+	if !s.journal.blocked || !s.journal.retry || s.journal.unknown || s.journal.key != row.Key {
+		t.Fatalf("blocker after failed abort: blocked=%v retry=%v unknown=%v key=%v",
+			s.journal.blocked, s.journal.retry, s.journal.unknown, s.journal.key)
+	}
+	p.after, p.stall = nil, false
+}
+
+// A failed retry keeps the blocker's scope: fills and the blocked key only.
+// An unrelated cached file is still served, even when the pending row cannot
+// be read.
+func TestDownloadFailedRetryKeepsUnrelatedHits(t *testing.T) {
+	for _, tc := range []string{"replay-refused", "read-refused"} {
+		t.Run(tc, func(t *testing.T) {
+			s, db, p, row, path := stallFixture(t)
+			other := retentionSeed(t, &s.journal, db.Store, "other", journalFixture, time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond))
+			hitMetadata(t, db.Store, other, journalFixture)
+			otherPath := filepath.Join(s.path, cacheFinalName(other))
+			stallAbortFails(t, s, db, p, row)
+			if tc == "read-refused" {
+				db.pending = func(context.Context) (store.MediaCacheEntry, error) {
+					return store.MediaCacheEntry{}, errors.New("synthetic read failure")
+				}
+			}
+			got, err := hitCall(t, s, other)
+			if err != nil || got != otherPath || p.calls != 1 {
+				t.Fatalf("unrelated hit path=%q calls=%d err=%v", got, p.calls, err)
+			}
+			if !s.journal.blocked || !s.journal.retry || s.journal.unknown || s.journal.key != row.Key {
+				t.Fatalf("failed retry changed the blocker: blocked=%v retry=%v unknown=%v key=%v",
+					s.journal.blocked, s.journal.retry, s.journal.unknown, s.journal.key)
+			}
+			if got, err := hitCall(t, s, row); got != "" || !errors.Is(err, downloadapi.LocalIO) || p.calls != 1 {
+				t.Fatalf("blocked fill path=%q calls=%d err=%v", got, p.calls, err)
+			}
+			db.update, db.pending = nil, nil
+			if got, err := hitCall(t, s, row); err != nil || got != path || p.calls != 2 || s.journal.blocked {
+				t.Fatalf("retried fill path=%q calls=%d blocked=%v err=%v", got, p.calls, s.journal.blocked, err)
+			}
+		})
+	}
+}
+
+// A committed replacement whose rollback cleanup failed is finished by the
+// next call, while the new file stays available.
+func TestDownloadRetryFinishesReplacementCleanup(t *testing.T) {
+	s, db, port, old, path := hitFixture(t)
+	const data = "replacement synthetic attachment"
+	hitMetadata(t, db.Store, old, data)
+	port.data = data
+	db.update = func(ctx context.Context, before, after store.MediaCacheEntry) error {
+		if before.State == store.CacheReady && before.Previous == old.Object {
+			return store.ErrDiskLow
+		}
+		return db.Store.UpdateMediaCache(ctx, before, after)
+	}
+	if got, err := hitCall(t, s, old); got != path || err != nil || port.calls != 1 {
+		t.Fatalf("replacement path=%q calls=%d err=%v", got, port.calls, err)
+	}
+	if !s.journal.blocked || !s.journal.retry || s.journal.key != (store.MediaCacheKey{}) {
+		t.Fatalf("refused cleanup: blocked=%v retry=%v key=%v", s.journal.blocked, s.journal.retry, s.journal.key)
+	}
+	db.update = nil
+	if got, err := hitCall(t, s, old); got != path || err != nil || port.calls != 1 || s.journal.blocked || s.journal.retry {
+		t.Fatalf("retried cleanup path=%q calls=%d blocked=%v err=%v", got, port.calls, s.journal.blocked, err)
+	}
+	row, err := db.MediaCacheEntry(t.Context(), old.Key)
+	if err != nil || row.Previous != (store.MediaCacheObject{}) {
+		t.Fatalf("rollback charge kept: %+v %v", row, err)
+	}
+	if entries, err := os.ReadDir(filepath.Dir(path)); err != nil || len(entries) != 1 {
+		t.Fatalf("unexpected work names: %v, %v", entries, err)
+	}
+}
+
+// A failed startup recovery is not retried by requests; it waits for the
+// operator and a restart.
+func TestDownloadStartupFailureNotRetried(t *testing.T) {
+	s, db, p, row, _ := stallFixture(t)
+	p.stall = false
+	reads := 0
+	db.pending = func(ctx context.Context) (store.MediaCacheEntry, error) {
+		reads++
+		return store.MediaCacheEntry{}, errors.New("synthetic read failure")
+	}
+	if err := s.journal.recoverStartup(t.Context()); err == nil {
+		t.Fatal("startup recovery succeeded")
+	}
+	if !s.journal.blocked || s.journal.retry {
+		t.Fatalf("startup blocker: blocked=%v retry=%v", s.journal.blocked, s.journal.retry)
+	}
+	before := reads
+	for range 2 {
+		if got, err := hitCall(t, s, row); got != "" || !errors.Is(err, downloadapi.LocalIO) {
+			t.Fatalf("fill after failed startup path=%q err=%v", got, err)
+		}
+	}
+	if reads != before || p.calls != 0 {
+		t.Fatalf("request retried startup recovery: reads=%d->%d calls=%d", before, reads, p.calls)
+	}
+}

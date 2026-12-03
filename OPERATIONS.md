@@ -596,8 +596,9 @@ filesystem), the log shows `download_cache_recovery_failed` and neither fills no
 directory is corrected as described above and the application restarted.
 
 A miss that reaches its 60 s work deadline stops 5 s early so it can undo its partial fill. If that cleanup still
-fails, the log shows `download_cache_abort_failed`, fills return `local_io`, and the next download call retries the
-cleanup before anything else.
+fails, the log shows `download_cache_abort_failed`, fills return `local_io`, and each later download call retries
+that one cleanup from the database before anything else; cached files for other messages are still served. A
+failed startup recovery (`download_cache_recovery_failed`) is not retried this way: fix the cause and restart.
 
 1. Stop the MCP client that launches `stdio` and wait for the process to exit. Do not change cache files while
    any process still owns the data directory.

@@ -43,7 +43,10 @@ type cacheJournal struct {
 	started bool
 	blocked bool
 	unknown bool
-	key     store.MediaCacheKey
+	// retry marks a blocker left by a failed runtime abort. Only that blocker
+	// is retried by later calls; a failed startup recovery waits for a restart.
+	retry bool
+	key   store.MediaCacheKey
 }
 
 func (j *cacheJournal) check(op *cacheOperation, key store.MediaCacheKey, fill bool) error {
@@ -199,6 +202,30 @@ func (j *cacheJournal) abort(op *cacheOperation, key store.MediaCacheKey) error 
 	if err == nil {
 		j.blocked, j.key = false, store.MediaCacheKey{}
 	}
+	j.retry = err != nil
+	return err
+}
+
+// retryAbort repeats a failed abort from the durable row. If the row cannot be
+// read, the blocker keeps its earlier scope.
+func (j *cacheJournal) retryAbort(op *cacheOperation) error {
+	if !j.retry || !j.blocked || j.unknown {
+		return nil
+	}
+	row, err := j.db.PendingMediaCache(op.ctx)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		err = j.requireEmptyWorkNames(op)
+	case err == nil:
+		j.key = row.Key
+		if row.State == store.CacheReady {
+			j.key = store.MediaCacheKey{} // Only committed rollback cleanup remains.
+		}
+		err = j.replay(op, row)
+	}
+	if err == nil {
+		j.blocked, j.retry, j.key = false, false, store.MediaCacheKey{}
+	}
 	return err
 }
 
@@ -254,12 +281,11 @@ func (j *cacheJournal) recoverFor(ctx context.Context, limit time.Duration) (err
 		return err
 	}
 	defer op.release()
-	j.started = true
+	j.started, j.retry = true, false
 	return j.recover(op)
 }
 
-// recover replays the one pending row from its durable state. Startup runs it,
-// and a later operation retries it while a failed cleanup still blocks fills.
+// recover replays the one pending row from its durable state at startup.
 func (j *cacheJournal) recover(op *cacheOperation) (err error) {
 	j.blocked, j.unknown, j.key = true, true, store.MediaCacheKey{}
 	defer func() {
