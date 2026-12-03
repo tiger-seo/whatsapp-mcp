@@ -422,3 +422,19 @@ fails in WSL2 without the fix (`rootErr=not a directory log=... download cache d
 it. Windows `go test ./internal/media -count=1 -timeout 15m` with TEMP on D: (416 MiB free) exited 1
 (`capacity_exceeded`, a lost reservation and denied process kills, all from the full disk); rerun with TEMP on C:
 (about 7.5 GiB free) exited 0 in 45.1 s with no failures. Hosted macOS evidence on the fix commit is still needed.
+
+### Hosted CI on `99a28b4` (2026-12-03)
+
+[Run 47189727436](https://github.com/tiger-seo/whatsapp-mcp/actions/runs/47189727436), push of `99a28b4` (code as
+of `50cc9ff`). Conclusion of attempt 2: success.
+
+| Job | Attempt | Result |
+| --- | --- | --- |
+| check (gofmt, vet, five builds, govulncheck) | 1 | success |
+| test (windows-latest), `go test -timeout 30m ./...` and verbose follow-ups | 1 | success; all packages ok, 0 failed tests (284 passed, 6 skipped in the verbose steps) |
+| test (ubuntu-latest), same | 1 | success; all packages ok, 0 failed tests (347 passed, 7 skipped) |
+| test (macos-latest), same | 1 | success; all packages ok, 0 failed tests (348 passed, 6 skipped); the three tests that failed at `491258b` pass |
+| native media cache foundation, Windows / Linux | 1 | success; 36 / 33 passed, 2 skipped each |
+| native media cache foundation, macOS | 1 | cancelled: no hosted macOS arm64 runner acquired; nothing ran |
+| native media cache foundation, macOS | 2 | success; 32 passed, 2 skipped |
+| real ffmpeg, all three | 1 | success |
