@@ -393,3 +393,32 @@ after a failed runtime abort (`retryAbort`), and a failed retry keeps the blocke
 restored, the read-refused, replacement and startup cases fail (exit 1: `unrelated hit ... err=local_io`; `retried
 cleanup ... blocked=false` with the flag left set; `request retried startup recovery: reads=1->3`); all pass with the
 fix. `go test ./internal/media -count=1 -timeout 15m`: exit 0, 32.6 s. The full suite and hosted CI are still not run on the fix.
+
+### Hosted CI on `491258b` (2026-12-03)
+
+[Run 47173733036](https://github.com/tiger-seo/whatsapp-mcp/actions/runs/47173733036), push of `491258b`:
+
+| Job | Attempt | Result |
+| --- | --- | --- |
+| check (gofmt, vet, five builds, govulncheck) | 2 | success |
+| test (windows-latest), `go test -timeout 30m ./...` | 2 | success; 12 packages ok, `downloadapi` no tests to run, `sendapi` no test files |
+| test (ubuntu-latest), same | 2 | success; same package results |
+| test (macos-latest), same | 1, 2 | cancelled: no hosted macOS arm64 runner acquired; nothing ran |
+| test (macos-latest), same | 3 | **failure**: `cmd/whatsapp-mcp` failed `TestStdioDiagnosticOrdinaryFailureAndDrop` (failed_sink, full_queue: `ordinary-only exit=1`), `TestMCPPipeNative/all_blocked_stdout` (`missing child event finalizing-true`) and `TestMCPPipeUnix/stderr_closed_ordinary` (`missing child event stdin-entered`); all other packages ok |
+| native media cache foundation, Windows / Linux / macOS | 2 | success; 36 / 33 / 32 passed, 2 skipped each |
+| real ffmpeg, all three | 2 | success |
+
+Cause of the macOS failure, introduced in `a3202cb`: the new startup warning for a refused `downloads` directory
+fired when the directory did not exist but a data-directory ancestor was a symbolic link. The cache open walks with
+`O_NOFOLLOW` and fails with `ELOOP` on macOS's `/var -> /private/var`, not with "not exist". With downloads off, the
+unexpected warning made the ordinary-diagnostics and pipe tests fail. Linux and Windows temporary paths have no link.
+
+Reproduced in WSL2 Ubuntu with `TMPDIR=/var/tmp/lnk` (a symbolic link to `/var/tmp/real`) at `491258b`:
+`go test -count=1 -run 'TestStdioDiagnosticOrdinaryFailureAndDrop|TestMCPPipeUnix' ./cmd/whatsapp-mcp` exit 1 with
+the same three messages as macOS. Fix: warn only when `os.Lstat` finds the `downloads` directory itself. With the
+fix, the same WSL2 command plus `TestMCPPipeNative` exits 0 (139 s). New case
+`TestOpenDownloadsReportsRefusedRoot/missing-under-link` (skipped on Windows, where a symbolic link needs a privilege)
+fails in WSL2 without the fix (`rootErr=not a directory log=... download cache directory refused`) and passes with
+it. Windows `go test ./internal/media -count=1 -timeout 15m` with TEMP on D: (416 MiB free) exited 1
+(`capacity_exceeded`, a lost reservation and denied process kills, all from the full disk); rerun with TEMP on C:
+(about 7.5 GiB free) exited 0 in 45.1 s with no failures. Hosted macOS evidence on the fix commit is still needed.
