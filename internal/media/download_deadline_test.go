@@ -273,3 +273,33 @@ func TestDownloadStartupFailureNotRetried(t *testing.T) {
 		t.Fatalf("request retried startup recovery: reads=%d->%d calls=%d", before, reads, p.calls)
 	}
 }
+
+// An abort that starts after its own deadline cannot try at all; the next call
+// must still retry it rather than refuse fills until restart.
+func TestDownloadAbortPastDeadlineRetried(t *testing.T) {
+	s, _, p, row, path := stallFixture(t)
+	admitted := time.Now().Add(-(cacheDownloadTime - cacheAbortTime - 300*time.Millisecond))
+	p.after = func() {
+		// A blocking call that overruns the cleanup deadline too.
+		time.Sleep(time.Until(admitted.Add(cacheDownloadTime + 200*time.Millisecond)))
+	}
+	if got, err := s.Download(t.Context(), row.Key.ChatJID, row.Key.MessageID, admitted); got != "" || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("overrun fill path=%q err=%v", got, err)
+	}
+	if !s.journal.blocked || !s.journal.retry {
+		t.Fatalf("overrun abort: blocked=%v retry=%v", s.journal.blocked, s.journal.retry)
+	}
+	p.after, p.stall = nil, false
+	got, err := hitCall(t, s, row)
+	if err != nil || got != path || p.calls != 2 || s.journal.blocked || s.journal.retry {
+		t.Fatalf("retried fill path=%q calls=%d blocked=%v err=%v", got, p.calls, s.journal.blocked, err)
+	}
+	stallAssertCleanStage(t, s)
+}
+
+func stallAssertCleanStage(t *testing.T, s *DownloadService) {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join(s.path, private.CacheStageName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stage file left behind: %v", err)
+	}
+}

@@ -182,7 +182,9 @@ func (j *cacheJournal) publish(op *cacheOperation, row store.MediaCacheEntry, f 
 // abort uses the durable row, not the caller's last snapshot. The caller first
 // closes its stage handle and retains the cache slot and download lease.
 func (j *cacheJournal) abort(op *cacheOperation, key store.MediaCacheKey) error {
-	j.blocked, j.key = true, key
+	// Mark the blocker retryable first: an abort that starts after its deadline
+	// returns before it can try, and must not leave fills refused until restart.
+	j.blocked, j.key, j.retry = true, key, true
 	if err := op.ctx.Err(); err != nil {
 		return err
 	}
