@@ -448,3 +448,17 @@ before its early return. `TestDownloadAbortPastDeadlineRetried` overruns the cle
 without the fix it fails (exit 1: `overrun abort: blocked=true retry=false`), with it it passes (5.7 s). Windows,
 TEMP on C:, `CGO_ENABLED=0`: `go test ./internal/media -count=1 -timeout 15m` exit 0, 39.7 s, no failures;
 `go vet ./internal/media` exit 0; `gofmt -l internal` printed nothing. Hosted CI on this fix is still to run.
+
+### Hosted CI on `80da9e4` (2026-12-03)
+
+[Run 47195541194](https://github.com/tiger-seo/whatsapp-mcp/actions/runs/47195541194), push of `80da9e4` (code as
+of `2200c76`), attempt 1, conclusion success. No job needed a rerun.
+
+| Job | Result |
+| --- | --- |
+| check (gofmt, vet, five builds, govulncheck) | success |
+| test (windows-latest), `go test -timeout 30m ./...` and verbose follow-ups | success; all packages ok, 0 failed tests (284 passed, 6 skipped in the verbose steps) |
+| test (ubuntu-latest), same | success; all packages ok, 0 failed tests (347 passed, 7 skipped) |
+| test (macos-latest), same | success; all packages ok, 0 failed tests (348 passed, 6 skipped) |
+| native media cache foundation, Windows / Linux / macOS | success; 36 / 33 / 32 passed, 2 skipped each |
+| real ffmpeg, all three | success |
