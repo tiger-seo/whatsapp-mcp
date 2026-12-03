@@ -15,7 +15,10 @@ T001-T032 are done and the cache is wired into `stdio`. The first code review (2
 until restart. The fix stops network and publication work 5 s before the deadline so the abort can run, and the
 next request retries a failed cleanup from the durable row. The same change logs a refused `downloads` directory at
 startup, documents in `OPERATIONS.md` that the low-disk guard also stops cleanup, and stamps replacement with the
-service clock. A new code review is needed before T034 and the pull request.
+service clock. The second review (`9c7c0e1`) returned `BLOCK` because the retry also re-ran a failed startup
+recovery, which the plan leaves for a restart, and because no full suite or hosted CI covered the fix. The retry now
+runs only after a failed runtime abort and keeps the blocker's scope when it fails. Full-suite and hosted CI evidence
+on the fix commit, then a new code review, are needed before T034 and the pull request.
 
 The `media-cache-foundation` CI job runs only on this branch; T005 requires removing it once its evidence is kept,
 which is still to be done before merge.

@@ -9,6 +9,7 @@ Feasibility evidence, accepted limits and the controls moved to implementation t
 | --- | --- | --- | --- | --- |
 | design | 2026-12-01 | 73cb836 | PASS | |
 | code | 2026-12-03 | b6a24c4 | BLOCK | |
+| code | 2026-12-03 | 9c7c0e1 | BLOCK | |
 
 ## Design review findings
 
@@ -381,3 +382,14 @@ Local checks on Windows/amd64, NTFS, `CGO_ENABLED=0`, on the working tree that b
 | `go test ./internal/media -count=1 -run 'TestDownloadMissDeadline\|TestDownloadFailedAbort\|TestOpenDownloadsReportsRefusedRoot' -v` | exit 0, 3 tests (2 subtests) |
 | `go test ./internal/media -count=1 -timeout 15m` | exit 0, 45.7 s |
 | `go test ./... -count=1 -timeout 30m` | **not valid**: drive D: (TEMP) was full, 95 MiB free, below the store's 256 MiB reserve. `cmd/whatsapp-mcp` failed with `free disk space ... is below the reserve` and `low disk space`; the run was stopped. Not verified locally; rerun after freeing space or on hosted CI. |
+
+### Second round (2026-12-03)
+
+The review at `9c7c0e1` returned `BLOCK`: the per-request retry also re-ran a failed startup recovery, a failed
+retry could widen the blocker to all hits, and no full suite or hosted CI covered the fix. The retry now runs only
+after a failed runtime abort (`retryAbort`), and a failed retry keeps the blocker's earlier scope. New tests:
+`TestDownloadFailedRetryKeepsUnrelatedHits` (replay refused, pending-row read refused),
+`TestDownloadRetryFinishesReplacementCleanup` and `TestDownloadStartupFailureNotRetried`. With the round-2 retry
+restored, the read-refused, replacement and startup cases fail (exit 1: `unrelated hit ... err=local_io`; `retried
+cleanup ... blocked=false` with the flag left set; `request retried startup recovery: reads=1->3`); all pass with the
+fix. `go test ./internal/media -count=1 -timeout 15m`: exit 0, 32.6 s. The full suite and hosted CI are still not run on the fix.
