@@ -8,16 +8,14 @@ description: "Implementation tasks for Media Download and Cache"
 
 **Format**: `[ID] [P?] [Story?] Description`. `[P]` marks separate files with no unmet dependencies once the stated prerequisite or phase is complete. Paths are relative to the repository root. Write the story tests first and observe the expected failures. Automated work uses temporary private data and synthetic fixtures only; no production account, CDN, or dependency upgrade.
 
-## Current state: Pull request
+## Current state: Merged
 
-T001-T034 are done. The code review passed at `b8f8ccf` (2026-12-03) after `BLOCK` at `b6a24c4`, `9c7c0e1` and
-`9743a9d`, and the owner made it the last round. Pull request #36 is open and not merged. On 2026-12-04 the owner
-accepted T034 on their usual data directory with departures from its procedure; what stays unverified is listed in
-`verification.md`.
+T001-T034 are done. Pull request #36 was merged on 2026-12-04 as `b0c84f0`. The code review passed at `b8f8ccf`
+after `BLOCK` at `b6a24c4`, `9c7c0e1` and `9743a9d`. The owner accepted T034 on their usual data directory with
+departures from its procedure; what stays unverified is listed in `verification.md`.
 
-The `media-cache-foundation` CI job runs only on this branch. T005 requires removing it once its evidence is kept;
-by the owner's decision of 2026-12-03 it stays for the pull request, so the code review at `b8f8ccf` remains current,
-and is removed in a follow-up change after merge.
+The temporary `media-cache-foundation` CI job and its two scripts, required to go by T005, are removed in the
+follow-up change after merge.
 
 ## Phase 1: Setup and Feasibility
 
