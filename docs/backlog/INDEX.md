@@ -27,3 +27,5 @@ changes.
 | [The send audit test counts the records of its own `busy` retries](008-send-audit-count-busy-retry.md) | 2026-12-01 | Closed 2026-12-01; test fixed in `78fb562` | – |
 | [The per-contact memory test fails on a 50 ms limit in ordinary CI](008-per-contact-listing-time-limit.md) | 2026-12-01 | Open; cause not identified | Next failure, or before a release |
 | [The real write-ahead log drain test races the reader's deadline](009-wal-drain-test-deadline-race.md) | 2026-12-01 | Open; reproduced, test race | Next failure, a change to the read deadline or log guard, or before the first release |
+| [A failed media download does not say why](009-download-failure-reason.md) | 2026-12-04 | Open; proposed after an unexplained real-account failure | Another unexplained `attachment_unavailable`, a failed download of a recent attachment, or before the first release |
+| [A download does not tell the client what kind of file it is](009-download-media-type.md) | 2026-12-04 | Open; proposed after an agent renamed a cached file | A change to the `download_media` result or description, another changed cache file, or before the first release |
