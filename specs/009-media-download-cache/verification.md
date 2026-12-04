@@ -1,7 +1,7 @@
 # Feature 009 Verification
 
 Feasibility evidence, accepted limits and the controls moved to implementation tests are in
-[feasibility](feasibility.md#gate-close-out). The implementation is complete through T032; no real account has been used (T034 is not verified).
+[feasibility](feasibility.md#gate-close-out). The implementation is complete through T032; the real-account acceptance has not been run (T034 is not verified).
 
 ## Owner reviews
 
@@ -463,3 +463,27 @@ of `2200c76`), attempt 1, conclusion success. No job needed a rerun.
 | test (macos-latest), same | success; all packages ok, 0 failed tests (348 passed, 6 skipped) |
 | native media cache foundation, Windows / Linux / macOS | success; 36 / 33 / 32 passed, 2 skipped each |
 | real ffmpeg, all three | success |
+
+### Local full suite on `91eba0b` (2026-12-04)
+
+Windows/amd64, Go 1.27.4, `CGO_ENABLED=0`, TEMP on D: (18 GiB free after the run); code as of `2200c76`.
+`go test ./... -count=1 -timeout 30m`: exit 0, 12:38:13Z to 12:45:13Z; 12 packages ok (`downloadapi` no tests to
+run), `sendapi` no test files. Store 389.979 s, MCP 276.539 s, CLI 274.584 s, WA 182.470 s, media 54.295 s. This is
+the first passing local full suite since the code review fixes. [Run 47214262893](https://github.com/tiger-seo/whatsapp-mcp/actions/runs/47214262893),
+push of `91eba0b`, concluded success.
+
+### Owner's own use on a real account (2026-12-04), not the T034 acceptance
+
+The owner ran `stdio` with downloads enabled on their usual data directory, from a build reporting
+`v0.1.0-64-g91eba0b-dirty` on Windows. It did not follow the T034 procedure (new empty data directory, binary from a
+named clean commit, cleanup), so T034 stays open. Times and results are from the MCP client's log; no identifiers
+are recorded.
+
+| Time (UTC) | Observation |
+| --- | --- |
+| 13:39:59 | Before downloads were enabled: `download_disabled`. |
+| 14:01:08 | A video message dated 2026-11-14: `attachment_unavailable` after about 0.26 s; cause not established. |
+| 14:21:33 | Another request: success in 405 ms. The owner's agent reported an MP4 header and about 1.7 MB. |
+
+The agent then renamed the published file to `.mp4` inside the cache, at the owner's request. A cache hit, offline
+reuse, images, voice notes, documents and retention were not observed.
