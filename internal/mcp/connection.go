@@ -68,8 +68,9 @@ type guardedTransport struct {
 	// clock times the tool deadlines; nil is the process clock.
 	clock sendapi.Clock
 	// sends says that the send tools are registered. Without it their names are unknown tools like any other.
-	sends  bool
-	attach func(*guardedConnection)
+	sends     bool
+	downloads bool
+	attach    func(*guardedConnection)
 }
 
 func (t guardedTransport) Connect(ctx context.Context) (sdk.Connection, error) {
@@ -83,6 +84,7 @@ func (t guardedTransport) Connect(ctx context.Context) (sdk.Connection, error) {
 		g.clock = t.clock
 	}
 	g.sends = t.sends
+	g.downloads = t.downloads
 	if t.attach != nil {
 		t.attach(g)
 	}
@@ -100,8 +102,9 @@ type guardEntry struct {
 // The time a tool call has, from its admission to the end of its response. A send has two minutes to reach
 // WhatsApp's acceptance and five seconds for its local record, which leaves ten for the reply.
 const (
-	toolDeadline = 10 * time.Second
-	sendDeadline = 2*time.Minute + 15*time.Second
+	toolDeadline     = 10 * time.Second
+	sendDeadline     = 2*time.Minute + 15*time.Second
+	downloadDeadline = 65 * time.Second
 )
 
 // admission returns when the tool call in flight was admitted. One tool credit per session makes it unambiguous.
@@ -177,6 +180,8 @@ func diagnosticToolIdentity(name string) DiagnosticTool {
 		return DiagnosticSendFile
 	case string(sendapi.ToolAudio):
 		return DiagnosticSendAudio
+	case "download_media":
+		return DiagnosticDownloadMedia
 	default:
 		return DiagnosticToolUnknown
 	}
@@ -199,6 +204,7 @@ type guardedConnection struct {
 	reporter                            GuardReporter
 	clock                               sendapi.Clock
 	sends                               bool
+	downloads                           bool
 	mu                                  sync.Mutex
 	active                              map[jsonrpc.ID]guardEntry
 	tool, initialized, notified, closed bool
@@ -686,7 +692,7 @@ func (g *guardedConnection) Read(ctx context.Context) (jsonrpc.Message, error) {
 		}
 		tool := r.Method == "tools/call"
 		identity := guardToolIdentity(r)
-		if identity.send() && !g.sends {
+		if (identity.send() && !g.sends) || (identity == DiagnosticDownloadMedia && !g.downloads) {
 			identity = DiagnosticToolUnknown
 		}
 		busy := len(g.active) >= 4 || (tool && g.tool)
@@ -704,6 +710,8 @@ func (g *guardedConnection) Read(ctx context.Context) (jsonrpc.Message, error) {
 				entry.deadline = entry.admitted.Add(toolDeadline)
 				if identity.send() {
 					entry.deadline = entry.admitted.Add(sendDeadline)
+				} else if identity == DiagnosticDownloadMedia {
+					entry.deadline = entry.admitted.Add(downloadDeadline)
 				}
 			}
 			g.active[r.ID] = entry

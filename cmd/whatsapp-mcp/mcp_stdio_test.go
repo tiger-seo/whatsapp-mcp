@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -298,7 +299,11 @@ type stdioPeer struct {
 }
 
 func newStdioPeer(t *testing.T) *stdioPeer {
-	p := &stdioPeer{cooperativeStreams: newCooperativeStreams(t), frames: make(chan []byte, 16)}
+	return newStdioPeerWith(newCooperativeStreams(t))
+}
+
+func newStdioPeerWith(streams *cooperativeStreams) *stdioPeer {
+	p := &stdioPeer{cooperativeStreams: streams, frames: make(chan []byte, 16)}
 	go func() {
 		defer close(p.frames)
 		r := bufio.NewReader(p.output)
@@ -366,23 +371,24 @@ func checkStdioDiscovery(t *testing.T, p *stdioPeer, init json.RawMessage) {
 			InputSchema, OutputSchema map[string]any
 		}
 	}
-	if err := json.Unmarshal(p.reply(t, 10), &list); err != nil || len(list.Tools) != 11 {
-		t.Fatalf("expected eleven discovered tools: %+v (%v)", list, err)
+	if err := json.Unmarshal(p.reply(t, 10), &list); err != nil || len(list.Tools) != 12 {
+		t.Fatalf("expected twelve discovered tools: %+v (%v)", list, err)
 	}
 	want := map[string]bool{"get_chat": true, "list_chats": true, "search_contacts": true, "get_direct_chat_by_contact": true, "get_contact_chats": true, "list_messages": true, "get_message_context": true, "get_last_interaction": true,
-		"send_message": true, "send_file": true, "send_audio_message": true}
+		"send_message": true, "send_file": true, "send_audio_message": true, "download_media": true}
 	for _, tool := range list.Tools {
 		if !want[tool.Name] || tool.InputSchema["type"] != "object" || tool.InputSchema["additionalProperties"] != false || tool.OutputSchema["type"] != "object" {
 			t.Fatalf("unexpected tool: %+v", tool)
 		}
 		delete(want, tool.Name)
 	}
-	for _, tc := range []struct{ request, message string }{
+	for i, tc := range []struct{ request, message string }{
 		{`"method":"tools/call","params":{"name":"get_login_status","arguments":{"approval":"synthetic-secret"}}`, "request failed"},
 		{`"method":"tools/call","params":{"name":"get_pairing_qr","arguments":{"approval":"synthetic-secret"}}`, "request failed"},
 		{`"method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true}}`, "method not found"},
 	} {
-		p.send(t, `{"jsonrpc":"2.0","id":11,`+tc.request+`}`)
+		id := 11 + 2*i
+		p.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,%s}`, id, tc.request))
 		var denied struct {
 			JSONRPC string
 			ID      int
@@ -393,12 +399,12 @@ func checkStdioDiscovery(t *testing.T, p *stdioPeer, init json.RawMessage) {
 			Result json.RawMessage
 		}
 		line := awaitStdio(t, p.frames, "protocol refusal")
-		if err := json.Unmarshal(line, &denied); err != nil || denied.JSONRPC != "2.0" || denied.ID != 11 || denied.Error.Code == 0 ||
+		if err := json.Unmarshal(line, &denied); err != nil || denied.JSONRPC != "2.0" || denied.ID != id || denied.Error.Code == 0 ||
 			denied.Error.Message != tc.message || len(denied.Result) != 0 || bytes.Contains(line, []byte("synthetic-secret")) {
 			t.Fatalf("expected sanitized refusal: %s (%v)", line, err)
 		}
-		p.send(t, `{"jsonrpc":"2.0","id":12,"method":"ping","params":{}}`)
-		p.reply(t, 12)
+		p.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"ping","params":{}}`, id+1))
+		p.reply(t, id+1)
 	}
 }
 

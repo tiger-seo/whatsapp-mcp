@@ -269,7 +269,7 @@ func TestStatusStorageRefusalsExitNonZeroAndChangeNothing(t *testing.T) {
 		}, "journal"},
 		{"schema too new", func(t *testing.T, dir string) {
 			seedSavedIdentity(t, dir)
-			execSQL(t, dir, "UPDATE mcp_version SET version = 4")
+			execSQL(t, dir, "UPDATE mcp_version SET version = 5")
 		}, "schema"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

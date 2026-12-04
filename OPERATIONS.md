@@ -15,10 +15,11 @@ tagged commit and complete the release acceptance checks before publishing the d
 
 ## Storage
 
-Everything the binary keeps lives in one SQLite file, `whatsapp.db`, in the data directory. While the process
+The session, message history and cache index live in one SQLite file, `whatsapp.db`, in the data directory. While the process
 runs, SQLite also keeps `whatsapp.db-wal` and `whatsapp.db-shm` next to it. There is no other database. Sending
 adds two directories there: `outbox`, where you place files to send, and `send-work`, which holds a private copy
-of a file only while it is being sent (see [Sending](#sending-feature-008)).
+of a file only while it is being sent (see [Sending](#sending-feature-008)). Downloaded attachments live in
+`downloads` (see [Media downloads](#media-downloads-feature-009)).
 
 ### Files and privacy
 
@@ -356,9 +357,9 @@ the tools themselves read the local store and work while the account is disconne
 **Access and privacy:** launching `stdio` authorizes that client to read all stored chats, contacts and messages. There is
 no per-chat restriction or per-read approval. Names, captions and messages are untrusted data, not instructions.
 A prompt-injected client can request unrelated conversations, and the client or its AI provider can retain
-results. Use a client and provider whose data handling you trust. There are no MCP login, QR, pairing, recovery,
-or media download tools, no HTTP listener and no proxy. Sending has its own tools and its own permission; see
-[Sending](#sending-feature-008). `pair` and offline `status` remain separate commands.
+results. Use a client and provider whose data handling you trust. There are no MCP login, QR, pairing or recovery
+tools, no HTTP listener and no proxy. [Sending](#sending-feature-008) and [media downloads](#media-downloads-feature-009)
+have separate startup permissions. `pair` and offline `status` remain separate commands.
 
 | Tool | What it returns |
 | --- | --- |
@@ -522,3 +523,89 @@ See the [feature verification record](specs/008-send-messages/verification.md). 
 simulated WhatsApp server and, for the converter, a stand-in program and a real ffmpeg. **It has not been tried on
 a real account**: delivery, how a phone shows each type and voice note, the real server's refusals and a client's
 own time limit are unverified.
+
+## Media downloads (feature 009)
+
+`download_media` is available only in embedded `stdio`, not through `serve`, HTTP, a proxy or a standalone
+download command. Supply the exact stored `chat_jid` and `message_id` for an image, video, audio attachment
+(including a voice note) or document. A verified cache hit works offline; a miss needs an already connected
+session and an attachment that WhatsApp still provides. The tool never pairs, reconnects, asks the phone to
+resend the media, or opens, converts or executes it.
+
+| `config.toml` key | Flag and environment variable | Default |
+| --- | --- | --- |
+| `media_download_enabled` | `--media-download-enabled`, `WHATSAPP_MCP_MEDIA_DOWNLOAD_ENABLED` | `false`; both cached and uncached requests are denied |
+| `media_retention_days` | `--media-retention-days`, `WHATSAPP_MCP_MEDIA_RETENTION_DAYS` | `0`; no age deletion; accepts whole days from 0 to 36500 |
+
+Flags override environment variables, then the private `config.toml`, then defaults. Use `true` or `false` for the
+download setting and a decimal integer for retention (native boolean and integer in TOML). Invalid settings stop
+startup. Opt in only for a trusted local client: enabling downloads grants access to attachments in **all stored
+chats**, even if a request comes from a misled client. Tool arguments cannot grant this permission.
+
+### Files and limits
+
+Success returns an absolute `file_path` on the application's host under `<data dir>/downloads/`. The opaque `.bin`
+name is not a format hint. Files contain private **plaintext**; keep the data directory off shared and unapproved
+sync locations. The path is not a transfer, access grant or permanent link: later replacement, cleanup or
+operator action may change or remove it. Supported cache filesystems are local NTFS on Windows, ext4 on Linux and
+APFS on macOS. Other filesystems cannot be used for fills.
+
+- One cache operation at a time, no queue. A hit or miss may return `busy` during another operation or when
+  maintenance is due. Retry later. A persistent `local_io` error needs operator attention, not repeated retries.
+- An attachment may contain up to 15 MiB of plaintext, with one stage up to 16 MiB. A miss may make up to three
+  GETs, each limited to 10 s, 16 MiB of body and 64 KiB of response headers, with a 48 MiB total body limit.
+  Application media buffers are capped at 256 KiB with I/O chunks up to 32 KiB; the 8 MiB incremental live Go
+  heap budget is for the download path, not the entire process. Work and response guard deadlines are 60 s and
+  65 s respectively. A blocked OS call may return later; it does not release the slot or data lock early.
+- Indexed entries, including pending work, are limited to 1,024 and 1 GiB of logical bytes. Cache allocation
+  charges are separately capped at 2 GiB, including reserved work and rollback charges. A fill also needs
+  512 MiB of protected free space plus the remaining reserved work and a 1 MiB margin. No automatic eviction
+  makes room for capacity. The allocation ceiling does not bound all filesystem bookkeeping or temporary
+  allocation inside an individual filesystem call.
+- Startup journal recovery can inspect at most two objects, with separate limits of 10 s and 32 MiB of reads.
+  Recovery handles interrupted processes, not guaranteed durability through power loss. An unexplained object
+  stays untouched. Keep other processes running as the same user away from the cache; on Unix they can race a
+  pathname removal.
+
+Existing nonprivate files or directories are refused rather than fixed automatically. With the application
+stopped, confirm the affected path is the intended cache item and not a link or alias. Then substitute the
+actual path in the diagnostic's quoted placeholder. On Unix this is `chmod 700` for a directory or `chmod 600`
+for a regular file; a writable ancestor needs its own correction as indicated by the diagnostic. On Windows,
+use the suggested `icacls` command in `cmd.exe` and inspect the resulting ACL: allow only the application user,
+SYSTEM and Administrators. Fix the named item, not unrelated files; changing permissions does not make an
+otherwise unsafe object eligible.
+
+### Retention and reclaiming space
+
+With a positive day count, a file expires exactly that many 24-hour periods after successful caching, in UTC.
+Reading it does not reset its age. An expired file is never returned, even between sweeps. If safe removal
+succeeds, a subsequent fill still needs an available upstream attachment. Cleanup is independent of download
+permission and does not delete chat history, source media, unrelated files, downstream copies or backups.
+
+An existing cache gets a bounded batch at startup, then ongoing batches of at most 16 indexed rows, 2 s or
+16 MiB of verification reads. An unfinished pass continues after 5 s; a finished pass starts over after 5 min.
+Confirmed-absent files release their quota even with retention set to `0` and downloads disabled.
+
+Cleanup records each removal in the database first, so it stops while the store's disk guard refuses writes
+(below 256 MiB free, until 512 MiB is free again). Age cleanup cannot free the space the guard is waiting for, and
+the log shows `download_cache_sweep_failed` on each batch. Free space elsewhere on the volume, or stop the
+application and remove selected completed cache files as below; later batches resume once writes are allowed.
+
+If the `downloads` directory exists but is refused at startup (not private, a link, or an unsupported
+filesystem), the log shows `download_cache_recovery_failed` and neither fills nor age cleanup run until the
+directory is corrected as described above and the application restarted.
+
+A miss that reaches its 60 s work deadline stops 5 s early so it can undo its partial fill. If that cleanup still
+fails, the log shows `download_cache_abort_failed`, fills return `local_io`, and each later download call retries
+that one cleanup from the database before anything else; cached files for other messages are still served. A
+failed startup recovery (`download_cache_recovery_failed`) is not retried this way: fix the cause and restart.
+
+1. Stop the MCP client that launches `stdio` and wait for the process to exit. Do not change cache files while
+   any process still owns the data directory.
+2. Remove only selected completed cache files you can identify from previous successful `file_path` results.
+   Do not delete the cache directory, stage or rollback files, SQLite database or sidecars. If recovery reports
+   an unresolved file or you cannot identify a completed file, leave it untouched.
+3. Restart embedded `stdio` on the same data directory. Let startup and later batches confirm absence and
+   release quota; a cache with many rows may take multiple batches.
+
+See the [verification record](specs/009-media-download-cache/verification.md) for native test coverage and release status.

@@ -57,6 +57,10 @@ type Config struct {
 	SendAllowedRecipients []string
 	// FFmpeg is the configured converter; empty means the one found on PATH when it is needed.
 	FFmpeg string
+	// MediaDownloadEnabled authorizes attachment retrieval in embedded stdio only.
+	MediaDownloadEnabled bool
+	// MediaRetentionDays is the age cutoff in 24-hour periods. Zero disables age cleanup.
+	MediaRetentionDays int
 
 	origins map[string]Origin
 }

@@ -124,9 +124,18 @@ const (
 // mediaTransport gives each request of the media client the bound its kind needs. The client library sends an
 // upload as the one POST on this client: it is bounded by the deadline its caller put on it, which it must carry.
 // Every other request keeps a fixed total bound that ends when its response body is closed.
-type mediaTransport struct{ bounded *boundedTransport }
+type mediaTransport struct {
+	bounded    *boundedTransport
+	attachment http.RoundTripper
+}
 
 func (t *mediaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if a, ok := req.Context().Value(attachmentContextKey{}).(*attachmentTransfer); ok {
+		if t.attachment == nil {
+			return nil, ErrHTTPPolicy
+		}
+		return a.roundTrip(t.attachment, req)
+	}
 	if req.Method == http.MethodPost {
 		if _, ok := req.Context().Deadline(); !ok {
 			if req.Body != nil {

@@ -339,8 +339,8 @@ func TestQuietAllowListPinParser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := pinnedWhatsmeow(mod); err != nil || !strings.HasSuffix(got, "-bedcf0185245") {
-		t.Errorf("this repository's go.mod: %q, %v; want the bedcf01 fork version", got, err)
+	if got, err := pinnedWhatsmeow(mod); err != nil || !strings.HasSuffix(got, "-dc20f32f0d24") {
+		t.Errorf("this repository's go.mod: %q, %v; want the dc20f32 fork version", got, err)
 	}
 }
 

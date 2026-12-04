@@ -24,10 +24,10 @@ func (o *heldOwner) complete()             { o.once.Do(func() { close(o.done) })
 // cooperativeStreams connects a command to a test peer without OS or network I/O.
 type cooperativeStreams struct {
 	streams
-	input  *io.PipeWriter
-	output *io.PipeReader
-	stdin  *io.PipeReader
-	stdout *io.PipeWriter
+	input  io.WriteCloser
+	output io.ReadCloser
+	stdin  io.ReadCloser
+	stdout io.WriteCloser
 	once   sync.Once
 }
 

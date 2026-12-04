@@ -297,9 +297,16 @@ func TestSendStdioProtocolAuditAndShutdown(t *testing.T) {
 			requireReleasedLock(t, dir)
 
 			got := stderr.String()
-			// One event for each of the five attempts; the refused read is not a send.
-			if attempts := strings.Count(got, "event=send_attempt"); attempts != 5 {
-				t.Errorf("%d audit events, want 5:\n%s", attempts, got)
+			// One event for each of the five attempts; the refused read is not a send. A send refused as busy and
+			// made again writes its own event too, and how often that happens depends on timing.
+			attempts := 0
+			for line := range strings.SplitSeq(got, "\n") {
+				if strings.Contains(line, "event=send_attempt") && !strings.Contains(line, "outcome=not_sent reason=busy ") {
+					attempts++
+				}
+			}
+			if attempts != 5 {
+				t.Errorf("%d audit events besides busy refusals, want 5:\n%s", attempts, got)
 			}
 			for _, want := range []string{
 				"tool=send_message recipient_kind=phone outcome=sent reason=ok media_type=none",

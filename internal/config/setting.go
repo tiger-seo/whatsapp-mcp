@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -81,7 +82,63 @@ var registry = func() []Setting {
 		sendAllowedDirsSetting(),
 		sendAllowedRecipientsSetting(),
 		ffmpegSetting(),
+		{
+			Name:    "media_download_enabled",
+			Flag:    "media-download-enabled",
+			FileKey: "media_download_enabled",
+			Default: func(Inputs) (string, error) { return "false", nil },
+			Usage:   "Allow attachment downloads in embedded stdio (true or false)",
+			ParseText: func(s string) (any, error) {
+				switch s {
+				case "true":
+					return true, nil
+				case "false":
+					return false, nil
+				default:
+					return nil, errors.New("must be true or false")
+				}
+			},
+			ParseTOML: func(v any) (any, error) {
+				if b, ok := v.(bool); ok {
+					return b, nil
+				}
+				return nil, &TypeError{Want: "a boolean", Got: v}
+			},
+			Apply: func(c *Config, v any) { c.MediaDownloadEnabled = v.(bool) },
+			Text:  func(c *Config) string { return strconv.FormatBool(c.MediaDownloadEnabled) },
+		},
+		{
+			Name:    "media_retention_days",
+			Flag:    "media-retention-days",
+			FileKey: "media_retention_days",
+			Default: func(Inputs) (string, error) { return "0", nil },
+			Usage:   "Days to retain downloaded media, 0 disables age cleanup (0 to 36500)",
+			ParseText: func(s string) (any, error) {
+				n, err := strconv.ParseUint(s, 10, 16)
+				if err != nil {
+					return nil, errMediaRetentionDays
+				}
+				return mediaRetentionDays(int64(n))
+			},
+			ParseTOML: func(v any) (any, error) {
+				if n, ok := v.(int64); ok {
+					return mediaRetentionDays(n)
+				}
+				return nil, &TypeError{Want: "an integer", Got: v}
+			},
+			Apply: func(c *Config, v any) { c.MediaRetentionDays = v.(int) },
+			Text:  func(c *Config) string { return strconv.Itoa(c.MediaRetentionDays) },
+		},
 	}
+}
+
+var errMediaRetentionDays = errors.New("must be a whole decimal number from 0 through 36500")
+
+func mediaRetentionDays(n int64) (any, error) {
+	if n < 0 || n > 36500 {
+		return nil, errMediaRetentionDays
+	}
+	return int(n), nil
 }
 
 // DefaultHelp returns the default as help shows it. A secret's default is not shown.

@@ -502,6 +502,8 @@ func runServe(cmd *command, args []string, s *streams) int {
 	})
 }
 
+var openStdioDownloads = media.OpenDownloads
+
 func runStdio(cmd *command, args []string, s *streams) int {
 	mcp.SetupDiagnosticSignals()
 	local := *s
@@ -538,6 +540,10 @@ func runStdio(cmd *command, args []string, s *streams) int {
 			return oh, true
 		}
 		server.RegisterSendTools(sender, sendClock)
+		downloads := openStdioDownloads(ctx, media.DownloadOptions{Enabled: cfg.MediaDownloadEnabled, RetentionDays: cfg.MediaRetentionDays, DataDir: cfg.DataDir,
+			Store: st, Port: wa.DownloadPortOf(oh.owner), Log: logger})
+		lc.addStop("downloads", func(context.Context) error { return downloads.Close() })
+		server.RegisterDownloadTool(downloads)
 		session, err := server.ConnectStdio(ctx, s.stdin, s.stdout)
 		if err != nil {
 			if ctx.Err() != nil {
