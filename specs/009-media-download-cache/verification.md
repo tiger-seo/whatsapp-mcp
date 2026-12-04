@@ -1,7 +1,8 @@
 # Feature 009 Verification
 
 Feasibility evidence, accepted limits and the controls moved to implementation tests are in
-[feasibility](feasibility.md#gate-close-out). The implementation is complete through T032; the real-account acceptance has not been run (T034 is not verified).
+[feasibility](feasibility.md#gate-close-out). The implementation is complete through T033; T034 was accepted by the owner on 2026-12-04 with departures from its
+procedure, recorded [below](#owners-own-use-on-a-real-account-2026-12-04-and-t034-acceptance).
 
 ## Owner reviews
 
@@ -472,18 +473,42 @@ run), `sendapi` no test files. Store 389.979 s, MCP 276.539 s, CLI 274.584 s, WA
 the first passing local full suite since the code review fixes. [Run 47214262893](https://github.com/tiger-seo/whatsapp-mcp/actions/runs/47214262893),
 push of `91eba0b`, concluded success.
 
-### Owner's own use on a real account (2026-12-04), not the T034 acceptance
+### Hosted CI on `f50af74` (2026-12-04), a documentation-only commit
+
+Attempt 1 of push run [47355183659](https://github.com/tiger-seo/whatsapp-mcp/actions/runs/47355183659) failed in
+`test (ubuntu-latest)`: `TestMCPIngestPressure` (`cmd/whatsapp-mcp/mcp_pressure_test.go:113`, "next tool did not see
+the final ingested message", 0.13 s); every other job passed. The same job passed on the same commit in pull request
+run [47355199707](https://github.com/tiger-seo/whatsapp-mcp/actions/runs/47355199707), whose
+`real ffmpeg (macos-latest)` job was cancelled because no hosted runner acquired it. The branch does not change that
+test. The log does not show the reply, so the cause is not established; a `busy` answer to a call sent right after
+the previous reply is one possibility. Failed jobs of both runs were rerun, and attempt 2 of each concluded success,
+including `test (ubuntu-latest)` and `real ffmpeg (macos-latest)`.
+
+### Owner's own use on a real account (2026-12-04) and T034 acceptance
 
 The owner ran `stdio` with downloads enabled on their usual data directory, from a build reporting
-`v0.1.0-64-g91eba0b-dirty` on Windows. It did not follow the T034 procedure (new empty data directory, binary from a
-named clean commit, cleanup), so T034 stays open. Times and results are from the MCP client's log; no identifiers
-are recorded.
+`v0.1.0-64-g91eba0b-dirty` on Windows 10. Times and download results are from the MCP client's log; header checks are
+as the owner's agent reported them and recognition is as the owner reported it. No identifiers are recorded.
 
 | Time (UTC) | Observation |
 | --- | --- |
 | 13:39:59 | Before downloads were enabled: `download_disabled`. |
 | 14:01:08 | A video message dated 2026-11-14: `attachment_unavailable` after about 0.26 s; cause not established. |
 | 14:21:33 | Another request: success in 405 ms. The owner's agent reported an MP4 header and about 1.7 MB. |
+| 14:36:42 | An image: success in 197 ms. The agent reported a JPEG (JFIF) header and about 111 KB; the owner reports having checked it. |
+| 14:40:09 | A voice note: success in 58 ms. The agent reported an Ogg (`OggS`) header and about 29 KB. The owner reports having checked it by playing it in VLC. |
+| 14:49:37 | A document: success in 185 ms. The agent reported a PDF 1.7 header and about 23.5 KB. The owner reports having checked it. |
 
-The agent then renamed the published file to `.mp4` inside the cache, at the owner's request. A cache hit, offline
-reuse, images, voice notes, documents and retention were not observed.
+The agent renamed the published video to `.mp4` inside the cache, at the owner's request. The owner finds the `.bin`
+name inconvenient. A cache hit, offline reuse and retention were not observed.
+
+**Owner decision (2026-12-04):** the owner confirmed the image, voice note and document, and accepted these departures
+from the T034 procedure:
+
+- the usual data directory instead of a new private one under `D:\tmp`;
+- no unlinking of the device and no directory deletion, so no cleanup evidence;
+- a build marked `dirty` instead of a binary from a named clean commit;
+- no record of the planned changes before the run.
+
+Not verified on a real account: pairing a new data directory with this build, the cleanup procedure, offline reuse,
+a cache hit and retention. Per-download permission was the owner's own requests to their agent.

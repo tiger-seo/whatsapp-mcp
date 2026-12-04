@@ -8,20 +8,12 @@ description: "Implementation tasks for Media Download and Cache"
 
 **Format**: `[ID] [P?] [Story?] Description`. `[P]` marks separate files with no unmet dependencies once the stated prerequisite or phase is complete. Paths are relative to the repository root. Write the story tests first and observe the expected failures. Automated work uses temporary private data and synthetic fixtures only; no production account, CDN, or dependency upgrade.
 
-## Current state: Code review
+## Current state: Pull request
 
-T001-T032 are done and the cache is wired into `stdio`. The first code review (2026-12-03, `b6a24c4`) returned
-`BLOCK`: a miss that reached its 60 s work deadline had no time left to undo its fill and blocked every later fill
-until restart. The fix stops network and publication work 5 s before the deadline so the abort can run, and the
-next request retries a failed cleanup from the durable row. The same change logs a refused `downloads` directory at
-startup, documents in `OPERATIONS.md` that the low-disk guard also stops cleanup, and stamps replacement with the
-service clock. The second review (`9c7c0e1`) returned `BLOCK` because the retry also re-ran a failed startup
-recovery, which the plan leaves for a restart, and because no full suite or hosted CI covered the fix. The retry now
-runs only after a failed runtime abort and keeps the blocker's scope when it fails. Full-suite and hosted CI evidence
-on the fix commit followed (run 47189727436). The third review (`9743a9d`) returned `BLOCK`: an abort that started
-after its deadline did not mark itself for retry; it now does. That was the third `BLOCK` of the code stage, so only
-the owner may park later findings. Hosted CI on the fix and a new code review are needed before T034 and the pull
-request.
+T001-T034 are done. The code review passed at `b8f8ccf` (2026-12-03) after `BLOCK` at `b6a24c4`, `9c7c0e1` and
+`9743a9d`, and the owner made it the last round. Pull request #36 is open and not merged. On 2026-12-04 the owner
+accepted T034 on their usual data directory with departures from its procedure; what stays unverified is listed in
+`verification.md`.
 
 The `media-cache-foundation` CI job runs only on this branch. T005 requires removing it once its evidence is kept;
 by the owner's decision of 2026-12-03 it stays for the pull request, so the code review at `b8f8ccf` remains current,
@@ -118,7 +110,7 @@ T008 and T011 also track conservative allocation charges separately from logical
 - [X] T031 [P] Run the automated commands in `specs/009-media-download-cache/quickstart.md`, including focused and full tests, gofmt, vet, module verification, reachable-vulnerability scan and all five CGO-free builds defined in `.github/workflows/ci.yml`. Separately run native Windows/Linux/macOS permissions, crash and pipe checks and measure the documented memory/transfer limits; retain results for T032 and distinguish the filesystem platforms actually exercised.
 - [X] T032 Consolidate T031 and SC-001 through SC-004 findings in `specs/009-media-download-cache/verification.md`: commands, dates, commit, fixture/platform/counts, exit codes, timings, negative side effects, diagnostics checks and limitations. Record untested controls including pending real-account steps as not verified. Resolve failed gates before proceeding; no exception is approved.
 - [X] T033 Obtain a current `.claude/agents/owner-judge.md` code review covering the committed implementation and evidence; record the verdict and reviewed commit in `specs/009-media-download-cache/verification.md`. No PR opening/merge on a stale or nonpassing review; follow constitution rules on `BLOCK`, `CONCERNS` and any owner-approved parking.
-- [ ] T034 Before release and only with separate owner permission for each real-account operation, use the named reviewed binary and the manual sequence in `specs/009-media-download-cache/quickstart.md` to locate and recognize a received image, voice note and document. Record planned changes before starting. Follow [AGENTS.md's real-account cleanup](../../AGENTS.md#real-whatsapp-account): the user unlinks the test device, then the private test directory is deleted with separate authorization. Record redacted evidence for both actions; keep the run open if cleanup is outstanding, distinguishing that status from unrun acceptance actions marked not verified. If acceptance changes reviewed implementation, obtain a fresh code verdict before relying on it.
+- [X] T034 Before release and only with separate owner permission for each real-account operation, use the named reviewed binary and the manual sequence in `specs/009-media-download-cache/quickstart.md` to locate and recognize a received image, voice note and document. Record planned changes before starting. Follow [AGENTS.md's real-account cleanup](../../AGENTS.md#real-whatsapp-account): the user unlinks the test device, then the private test directory is deleted with separate authorization. Record redacted evidence for both actions; keep the run open if cleanup is outstanding, distinguishing that status from unrun acceptance actions marked not verified. If acceptance changes reviewed implementation, obtain a fresh code verdict before relying on it.
 
 ## Dependencies and Execution Order
 
