@@ -5,8 +5,9 @@ A WhatsApp MCP server in a single Go binary. It connects to WhatsApp through
 PostgreSQL and no C compiler.
 
 **Status:** in development. `whatsapp-mcp pair` links the binary to your WhatsApp account by QR code and
-`whatsapp-mcp status` reports the local state offline. `whatsapp-mcp stdio` serves read-only MCP tools for
-chats, contacts and stored messages. Use `list_messages` to search, `get_message_context` to read around a message, and
+`whatsapp-mcp status` reports the local state offline. `whatsapp-mcp stdio` serves MCP tools: reading stored
+chats, contacts and messages, and, once you enable them, sending and downloading attachments. Use `list_messages` to
+search, `get_message_context` to read around a message, and
 `get_last_interaction` to find the latest stored exchange with a contact. A verified context listing can include a
 continuation when it exceeds the reply budget; an unfinished search, including one that runs out of time, never
 returns partial results. See the
@@ -24,6 +25,21 @@ send_allowed_recipients = ["+49 151 00000000"]
 ```
 
 Sending has been tested offline only, not yet on a real account.
+
+`download_media` saves the image, video, audio (including a voice note) or document of a stored message and
+returns the file's path. **Downloading is off until you enable it**, in `config.toml` in the data directory:
+
+```toml
+media_download_enabled = true
+# media_retention_days = 30   # default 0: downloads are never deleted for their age
+```
+
+or with `stdio --media-download-enabled=true`. Enabling it opens the attachments of **all** stored chats to the
+client. Files are private plaintext under `<data dir>/downloads/`, with opaque `.bin` names. To open one, copy it
+elsewhere and give the copy an extension; do not rename or move the file inside `downloads`. An attachment that
+WhatsApp no longer provides cannot be fetched. See [Media downloads](OPERATIONS.md#media-downloads-feature-009)
+for limits and cleanup, and the [verification record](specs/009-media-download-cache/verification.md) for what has
+and has not been checked.
 
 Launch `stdio` only from a trusted local client. It can read all stored chats, contacts and messages without per-read
 confirmation, and the client or its AI provider may retain results. It can send, without asking you, to every listed
@@ -61,6 +77,7 @@ claude mcp add --transport stdio --scope local whatsapp -- "$HOME/bin/whatsapp-m
 Start Claude Code in that project and run `/mcp` to check that `whatsapp` is connected. To verify that the tools
 work, ask Claude to call `list_chats` with a small limit. `--scope local` registers the server only for you in
 the current project. Claude Code starts `stdio` itself, so do not run it separately or reuse the same data
-directory from another running client: only one process can hold its lock.
+directory from another running client: only one process can hold its lock. This includes a second Claude Code
+session in the same project. After changing the server's arguments, end the session and start a new one.
 
 Running it, including where it keeps your data and how to back it up: [OPERATIONS.md](OPERATIONS.md).

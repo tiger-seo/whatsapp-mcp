@@ -512,3 +512,10 @@ from the T034 procedure:
 
 Not verified on a real account: pairing a new data directory with this build, the cleanup procedure, offline reuse,
 a cache hit and retention. Per-download permission was the owner's own requests to their agent.
+
+## After the merge (2026-12-04)
+
+Pull request #36 was merged as `b0c84f0`; CI on that commit passed. The follow-up change removes the temporary
+`media-cache-foundation` job and its two scripts. The cache tests stay in the ordinary `test` jobs. The checks for
+denial to another operating-system user and for a real full disk need those fixtures, so they now skip and nothing
+in CI repeats them; their evidence above is from the foundation runs.
