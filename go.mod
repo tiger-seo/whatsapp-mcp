@@ -7,7 +7,7 @@ toolchain go1.27.4
 replace go.mau.fi/whatsmeow => github.com/tiger-seo/whatsmeow v0.0.0-20261130225948-dc20f32f0d24
 
 require (
-	github.com/coder/websocket v1.8.15
+	github.com/coder/websocket v1.8.16
 	github.com/gofrs/flock v0.13.2
 	github.com/google/jsonschema-go v0.4.3
 	github.com/modelcontextprotocol/go-sdk v1.8.0
