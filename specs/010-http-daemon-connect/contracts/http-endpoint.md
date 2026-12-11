@@ -1,0 +1,62 @@
+# Contract: MCP HTTP Endpoint of `serve`
+
+MCP Streamable HTTP (stateful sessions, SSE responses), served by `whatsapp-mcp serve` on a loopback address. The
+tools, their schemas, results and errors are those of embedded `stdio`; this contract covers only the HTTP layer.
+
+## Address
+
+- `http://<listen>/mcp`, `listen` default `127.0.0.1:8000`, loopback only ([data model](../data-model.md#settings)).
+- No TLS. No other path serves anything.
+
+## Checks, in order
+
+Each refusal ends the request. A later check never runs for a refused request; a refused request never reaches the
+SDK, a tool, the store or the account.
+
+| # | Check | Refusal |
+| --- | --- | --- |
+| 1 | Connection slot free (16) | Connection closed at accept, nothing read. |
+| 2 | `Host` is `localhost`, `127.x.y.z` or `[::1]`, with the listening port; no `Origin` header | `403`, plain text `forbidden`. |
+| 3 | Exactly one `Authorization` header, scheme `Bearer` (case-insensitive), value equal to the token (constant time) | `401`, `WWW-Authenticate: Bearer`, plain text `unauthorized`. |
+| 4 | Path is `/mcp` | `404`, plain text `not found`. |
+| 5 | Method `POST` or `DELETE` | `405`, `Allow: POST, DELETE` (this includes `GET`: no standalone event stream is offered). |
+| 6 | `POST`: `Content-Type: application/json`; `Accept` includes `application/json` and `text/event-stream`; no `Last-Event-ID` | `415` or `400`. |
+| 7 | `POST` body: one JSON-RPC message (no batch), valid under the stdio frame rules, at most 64 KiB, or 512 KiB for `tools/call` of `send_message`, `send_file` or `send_audio_message`; read within 15 s | `413` (size) or `400` (shape). |
+| 8 | Session: without `Mcp-Session-Id` only `initialize` is accepted and creates a session if fewer than 8 are open; with it, the ID must name an open session | `400` (no ID, not `initialize`), `503` with `Retry-After: 5` (no session slot), `404` (unknown or closed ID). |
+| 9 | Fewer than 16 requests in flight across all sessions | `503`, `Retry-After: 1`. |
+
+Refusal bodies are fixed short texts; they never echo a header, the path, the body or the token.
+
+## Accepted requests
+
+- `POST` with `initialize`: creates the session; the reply carries `Mcp-Session-Id`. Protocol versions are those the
+  pinned SDK supports for stateful sessions; the 2026-07-28 per-request protocol is refused by the transport with
+  its standard error.
+- `POST` with a request in an open session: passes the session's admission guard, then the SDK. The reply is an SSE
+  stream carrying exactly that request's response. Guard and tool refusals (`busy`, invalid parameters, rate limits,
+  policy denials) are the same JSON-RPC and tool results as over `stdio`.
+- `POST` with a notification or response: `202 Accepted` with no body (the guard accepts only
+  `notifications/initialized` once and `notifications/cancelled`, as on `stdio`).
+- `DELETE` with an open session's ID: closes it (running calls cancelled), `204`.
+
+## Time and size bounds
+
+| Bound | Value |
+| --- | --- |
+| Header read | 16 KiB, 5 s |
+| Body read | 15 s |
+| Response write | 2 min 30 s per request |
+| Response message | 8 MiB (over: the session is closed) |
+| Keep-alive idle | 60 s |
+| Session idle | 10 min without a request |
+
+## Session end
+
+A session ends on `DELETE`, idle timeout, a guard failure, or daemon stop. Its ID then answers `404`. Replacing the
+token requires stopping `serve` (`token --new` takes the lock), so no session survives a token change.
+
+## Diagnostics
+
+On start: one line with the listen address. Per refusal reason: one summary with a count at most once per 60 s.
+Session open and close: one line each, with no session ID. Never: the token, header values, bodies, message content,
+client addresses beyond "loopback".

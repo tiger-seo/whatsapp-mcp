@@ -1,0 +1,158 @@
+# Phase 0 Research: HTTP Daemon and Shared Session
+
+Source inspection only, 2026-12-11: `go-sdk` v1.8.0 in the module cache (`mcp/streamable.go`), `internal/mcp`,
+`internal/private`, `internal/config` and `cmd/whatsapp-mcp` at `df8715b`. No HTTP code was written or run. The
+[plan](plan.md) gates implementation on the feasibility evidence listed there.
+
+## R1. Where the admission guard sits on HTTP
+
+**Decision**: Do not use `sdk.NewStreamableHTTPHandler`. Write a small stateful session router in `internal/mcp`
+that, for each new session, creates an exported `sdk.StreamableServerTransport{SessionID: rand.Text()}` and connects
+it through the existing `Server.Connect`, so the session gets the same `guardedTransport` as `stdio` (one tool credit
+per session, at most four active requests, parameter validation, deadlines, ID rewriting, refusal of server-initiated
+messages). Later requests for the session go to that transport's `ServeHTTP`.
+
+**Rationale**: The SDK handler creates its sessions with `connectStreamable`, which calls the SDK server's own
+`Connect` with the raw transport (`streamable.go` lines 527–538 and 686). Our guard would never see those sessions,
+and `Server.admission` (used by the tool deadlines) would find no guard. AGENTS.md records that SDK middleware is too
+late for admission. The guard already wraps any `sdk.Transport`; the streamable server connection delivers each
+POST's messages through `Read` and takes responses through `Write` keyed by the client's request ID, which the guard
+restores before writing. A busy or invalid reply that the guard writes itself lands on the same POST's stream.
+
+`connectStreamable` also sets two unexported fields (`connection.server`, `connection.toolLookup`). With both nil the
+transport falls back to the SDK's standard method table, the SDK's default protocol list for one rejection message,
+and skips `Mcp-Param-*` header validation, which none of our tools declares (`streamable.go` lines 1474–1480,
+1533–1537, 1618). The unexported `jsonResponse` stays false (responses are SSE) and the transport logger is the SDK's
+discard default. These fallbacks are feasibility items F1 and F5, not assumptions.
+
+**Alternatives considered**: The SDK handler plus our own pre-dispatch HTTP middleware can bound bodies, but cannot
+attach the per-session guard, so tool credits, deadlines and the "server never sends requests" rule would need a
+second implementation. Stateless mode (`Stateless: true`) creates a session per POST, loses `initialize` state and
+supports the 2026-07-28 protocol that the guard does not know; rejected. Forking the SDK is a dependency change and
+an owner decision; not needed.
+
+## R2. What the router itself checks, and in what order
+
+**Decision**: Every request passes these checks in order, each refusal ending the request without touching later
+stages:
+
+1. Connection slot (accept-time limit; over-limit connections are closed without reading).
+2. `Host` names a loopback literal or `localhost` with the listening port; `Origin` is absent. Else 403.
+3. `Authorization: Bearer <token>`, constant-time compare. Else 401 with `WWW-Authenticate: Bearer`, no detail.
+4. Path is exactly `/mcp`. Else 404.
+5. Method: `POST` (JSON-RPC), `DELETE` (end session), `GET` → 405 with `Allow: POST, DELETE`; others 405.
+6. `POST`: `Content-Type: application/json`; `Accept` lists `application/json` and `text/event-stream`; no
+   `Last-Event-ID`. Body read through a 512 KiB + 1 byte cap, then validated with the existing stdio frame rules
+   (`validateFrame`: one JSON-RPC message, no batch, bounded shape); a body over 64 KiB is refused unless it is a
+   `tools/call` of a send tool, as on `stdio`. Else 400 or 413.
+7. Session: no `Mcp-Session-Id` → only an `initialize` request may create a session (session-table slot, else 503
+   with `Retry-After`); with an ID → it must name an open session, else 404 (the MCP client then starts over).
+8. Request-in-flight slot across all sessions, else 503. Then the session transport's `ServeHTTP`.
+
+**Rationale**: Host and Origin first, so a browser page cannot even probe the token check (DNS rebinding and
+cross-site requests). Authentication before path and method so that nothing but 401 is learned without the token, as
+the constitution's "every HTTP request" rule asks. Reusing `validateFrame` keeps one definition of a valid input
+across transports. GET 405 is allowed by the MCP transport spec and handled by the SDK client
+(`connectStandaloneSSE`); the server never sends unsolicited messages (the guard closes a session that tries), so the
+standalone stream would carry nothing and would only be a long-lived connection to bound.
+
+**Alternatives considered**: An `Origin` allow-list setting: no supported client sends `Origin`, and a setting no
+one needs is a speculative option (Principle IX). Checking the token after the path: leaks which paths exist.
+
+## R3. Token file and command
+
+**Decision**: The token is 32 bytes from `crypto/rand`, encoded as unpadded base64url with the prefix `wamcp_`
+(49 ASCII characters), stored with one trailing newline in `<data dir>/http-token`. `serve` creates it under the
+data directory lock when it is missing: a private exclusive temporary file in the data directory
+(`private.OpenFile` with `O_CREATE|O_EXCL`), write, sync, then publish with `os.Link` to the final name (fails if
+the name exists) and remove the temporary name. Reading uses `private.CheckFile` and `private.OpenFile`, caps the read
+at 128 bytes, and accepts only the exact format. A new `token` command prints it (`whatsapp-mcp token`, no lock,
+read-only) or replaces it (`whatsapp-mcp token --new`, under the data directory lock, so it fails with `lock_held`
+while `serve` runs). The proxy reads the same file.
+
+**Rationale**: 32 bytes meets F04's recommendation. The prefix makes the value recognisable to secret scanners and
+in a client configuration. The lock makes replacement imply a restart of `serve`, so "the old token fails on
+existing sessions" holds by construction: sessions do not survive the process. The link-based publish never
+replaces an existing entry and never exposes a half-written token; on a filesystem without hard links it fails
+closed with a clear message. Printing is an explicit separate command, so it can never write into an active stdio
+MCP stream (F04).
+
+**Alternatives considered**: A `token` setting (flag/environment/TOML): puts the secret into process listings,
+environment dumps or a file that is often shared (F04), and C3 asks for a generated secret. Hot reload of a
+replaced token in a running daemon: needs session revalidation for no user benefit, since rotation is rare. Printing
+the token from `serve` at startup: mixes the secret into logs.
+
+## R4. Bounds
+
+**Decision**: Fixed values, for owner review in the plan's [budget table](plan.md#resource-budgets): 16 open
+connections, 16 KiB of request headers, 5 s to read headers, 15 s to read a body, 64 KiB / 512 KiB bodies (as
+`stdio` frames), 8 MiB per response message (the stdio output bound, checked before encoding), a write timeout of
+2 min 30 s (the send deadline of 2 min 15 s plus margin), 60 s keep-alive idle, 8 open sessions, 10 min session
+idle, 16 requests in flight across all sessions. Unauthenticated and otherwise refused requests are counted per
+reason and reported at most once per minute.
+
+**Rationale**: The write timeout must not cut a send reply that the tool contract allows; all other tools finish in
+10 s (65 s for downloads). Eight sessions covers several desktop assistants plus n8n workflows; each session already
+has one tool credit, so at most eight tool calls run at once, and the store's own admission still bounds reads. The
+idle timeout reclaims sessions whose client vanished without `DELETE`. Per-request refusal logs would let any local
+process fill the log; a per-minute summary keeps the evidence.
+
+**Alternatives considered**: Settings for these values: no current need (Principle IX). No write timeout: violates
+M10. A per-request timeout shorter than the send deadline: cuts legitimate sends and invites a duplicate send.
+
+## R5. `stdio --connect` relay
+
+**Decision**: A message relay in `internal/mcp`, not an MCP client session. The stdin/stdout side is the existing
+`framedTransport` (same 64 KiB / 512 KiB input and 8 MiB output bounds and validation as embedded `stdio`); the
+daemon side is `sdk.StreamableClientTransport` with `MaxRetries: -1` (no retries), `DisableStandaloneSSE: true`, an
+`http.Client` whose transport has no proxy, dials only loopback (checks the connected peer address), sets
+`Authorization` on every request, caps each response body at 8 MiB + 64 KiB, and whose `CheckRedirect` refuses every
+redirect. Messages are copied unchanged in both directions; the daemon's session ID is captured by the SDK client
+connection from the `initialize` response. On stdin EOF the relay closes the client connection, which sends
+`DELETE`. Any HTTP failure ends the relay with a stderr reason and exit 1; there is no fallback and no reconnect.
+
+**Rationale**: The client and the daemon negotiate `initialize` directly, so the proxy adds no protocol state and
+tools behave exactly as over HTTP. The SDK client transport handles SSE parsing and session headers; without an SDK
+client session it never opens the standalone stream (`sessionUpdated` is not called). Checking the peer address
+after dialling (not only the URL) refuses a `localhost` that resolves elsewhere. Env proxies (`HTTP_PROXY`) would
+otherwise route a loopback request elsewhere in some configurations; disabling them removes the question.
+
+**Alternatives considered**: A raw byte relay of HTTP requests: would reimplement SSE framing and session
+headers. An SDK `Client` plus a local `Server` that forwards each tool: duplicates every schema and breaks with any
+new tool.
+
+## R6. `serve` lifecycle
+
+**Decision**: `serve` uses the same wiring as `stdio` (one function builds the tool server: read tools, send service
+with `prepareSending`, download service), the same diagnostics on stderr, the same tool-store and device-fault
+signals. Order at startup: settings → lock → store → token (create or load) → bind the listener → owner (WhatsApp)
+→ tools → serve HTTP. At stop: close the listener, end every session (cancelling running calls through the session
+context), wait for HTTP handlers within 5 s, then the existing owner and store stop order; the lock is released last
+as today.
+
+**Rationale**: FR-002 requires no connection attempt when the address or token fails. Sharing the wiring keeps one
+definition of the tools and policies for both transports (FR-007). Store and owner leases already retain accounting
+through actual return, so a handler that outlives the 5 s wait cannot release the lock early.
+
+**Alternatives considered**: Starting HTTP before the owner so reads work during connection: the owner attach is
+bounded and reads do not need it, but the bind must still precede the connect; this order gives both.
+
+## R7. Residual risks to record
+
+- **Port squatting**: another local process that binds `127.0.0.1:8000` before `serve` makes `serve` fail at startup
+  (the owner sees it), but a `--connect` proxy started meanwhile would send it the token. Loopback TCP gives no
+  portable way to check the listening process. Mitigations considered: a proof-of-token handshake before the proxy
+  sends the token (a non-standard pre-authentication exchange, against "every request needs the token"), or
+  per-platform owner-PID lookup of the listening socket (Windows `GetExtendedTcpTable`, Linux `/proc/net/tcp`, no
+  equivalent without privileges on macOS). Neither is proposed; the operator guide states the risk, and `token --new`
+  is the remedy after a suspected leak. The owner may decide otherwise at the design review.
+- **Token holder powers**: by the 2026-12-11 decision a token holder is the owner's client; a prompt-injected or
+  compromised client can do what the policies allow (F01 residual, as for `stdio`).
+- **Diagnostics flood by an authenticated client**: guard denials are audited per event, and a burst can overflow the
+  16-record mandatory diagnostics queue; a failed delivery latches `Diagnostics.failed`, closes the session and wakes
+  `runShell`, which stops the process (`docs/backlog/008-rapid-send-diagnostic-overflow.md`,
+  `internal/mcp/diagnostics.go` `failLocked`). With several sessions this stops the daemon for all clients.
+  This feature does not change that behaviour; the backlog item's review trigger ("before the first release that
+  offers sending") still applies, and this plan adds `serve` to its scope.
+- **SDK internal error latch**: as in `stdio`, an SDK internal error stops the process (exit 1). Only authenticated
+  traffic reaches the SDK; feasibility item F5 lists which client inputs can trigger it.

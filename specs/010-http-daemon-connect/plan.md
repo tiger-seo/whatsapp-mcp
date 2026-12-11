@@ -1,0 +1,182 @@
+# Implementation Plan: HTTP Daemon and Shared Session
+
+**Branch**: `010-http-daemon-connect` | **Date**: 2026-12-11 | **Spec**: [spec.md](spec.md)
+
+**Input**: Feature 010 specification and the 2026-12-11 access and transport decision in `docs/specification.md`
+§8.11.
+
+**Feasibility gate**: required
+
+## Summary
+
+`serve` gains an MCP Streamable HTTP endpoint at `/mcp` on a loopback address (default `127.0.0.1:8000`), behind a
+generated bearer token stored privately in the data directory. It offers the same twelve tools under the same owner
+policies as embedded `stdio`, built by one shared wiring function. A small session router in `internal/mcp` puts the
+existing per-session admission guard in front of the SDK's exported per-session HTTP transport, and adds the HTTP
+checks (Host and Origin, token, path, method, body, session and in-flight limits) before any message reaches the SDK.
+`stdio --connect <url>` becomes a relay between the existing stdio framing and the SDK's HTTP client transport; it
+opens no store and takes no lock. A new `token` command prints or replaces the token. See [research](research.md).
+
+## Technical Context
+
+**Language/Version**: Go 1.27, toolchain 1.27.4, `CGO_ENABLED=0`.
+
+**Primary Dependencies**: Existing exact pins only: go-sdk v1.8.0 (`StreamableServerTransport`,
+`StreamableClientTransport`), the whatsmeow fork `dc20f32f0d24`, modernc SQLite, the TOML registry, `x/sys`. Standard
+library `net/http`, `crypto/rand`, `crypto/subtle`. No new dependency.
+
+**Storage**: No schema change. One new private file, `<data dir>/http-token`.
+
+**Testing**: `net/http/httptest` and real loopback listeners for the router; the SDK client transport against the
+router; the guarded in-memory transport for unchanged tool behaviour; native pipe tests for the proxy's stdio side;
+`internal/wasim` for the owner; native private-file tests for the token file. See [quickstart](quickstart.md).
+
+**Target Platform**: The five G1 targets. Private-file and listener tests run natively on Windows, Linux and macOS;
+cross-builds are not evidence of access control.
+
+**Project Type**: Existing single Go CLI/MCP binary: one command changed (`serve`), one option added (`stdio
+--connect`), one command added (`token`), two settings added (`listen`, `connect`).
+
+**Performance Goals**: SC-006: a read through `--connect` within 1 s of the direct call in 19 of 20 runs. SC-003:
+three concurrent clients × 100 calls with zero `lock_held`.
+
+**Constraints**: Loopback only (§8.11, 2026-12-11). No REST, no TLS, no browser clients, no automatic reconnect, no
+change to tool contracts, guard limits, send or download policies, or the quiet-stop order.
+
+**Scale/Scope**: One owner, up to 8 concurrent MCP sessions; fixed budgets below.
+
+## Constitution Check
+
+*Pre-research gate: the spec's two product decisions are recorded in §8.11 (Principle X); Phase 0 may choose bounded
+designs, not waive controls. Post-design gate: no violation or exception identified; feasibility evidence, runtime
+proof and owner verdicts are pending and mandatory.*
+
+| Principle | Post-design check |
+| --- | --- |
+| I | Implements G3, M2, C3, D1 `--connect`, D17 and M10 timeouts. M2's non-loopback permission is narrowed by the recorded §8.11 decision, not by this feature. D1–D18 unchanged. |
+| II | Same module and binary; no new dependency; five target builds. |
+| III | `serve` is the only owner; the proxy never opens the store or takes the lock; `token --new` takes the lock. No schema change. Token path absolute in the data directory. |
+| IV | `stdio --connect` keeps protocol-only stdout and the stdio frame bounds. The token never reaches logs, errors, help, status or the debug dump; it is printed only by `token` on its own stdout. HTTP refusals are summarised, never per request. |
+| V | Loopback bind and loopback-only proxy dial (checked on the connected peer). Token on every request, constant-time comparison, Host/Origin checks before authentication. Token from `crypto/rand`, private file via `internal/private`, no-replace publish, refusal with remedy. Every HTTP resource bounded (table below). Startup refuses invalid settings. |
+| VI | Router, token and proxy tested with synthetic data, `httptest`, the SDK client and `wasim`; config precedence tests for the two settings; abuse tests below. |
+| VII | Tools unchanged and identical over all transports (SC-001); the guard is reused per session. |
+| VIII | No real-account step is required; a manual run needs per-step permission. |
+| IX | No REST, no TLS, no Origin allow-list setting, no reconnect, no per-client tokens. Reuses the guard, framing, private files and config registry. |
+| X | F01 and F02 decided by the owner on 2026-12-11 and implemented as FR-001/006/007/008/013; F03/F04 token file and lifecycle; F09/F10 bounds; F11 summarised diagnostics; F15/F16 no new dependency, pinned SDK. Residual risks (port squatting, token-holder powers, diagnostics flood, SDK error latch) are listed in [research R7](research.md#r7-residual-risks-to-record) for the owner. No High finding is deferred for an enabled capability. |
+
+## Project Structure
+
+```text
+specs/010-http-daemon-connect/
+  spec.md
+  plan.md
+  research.md
+  data-model.md
+  contracts/http-endpoint.md
+  contracts/cli.md
+  quickstart.md
+```
+
+`tasks.md`, `feasibility.md` and `verification.md` follow in later commands.
+
+```text
+cmd/whatsapp-mcp/   # serve wiring and order, shared tool wiring with stdio, token command, --connect path, lock hint
+internal/config/    # listen and connect settings, validation, help text of the download and send settings
+internal/mcp/       # HTTP session router (http.go), HTTP limits and refusal summary, proxy relay (proxy.go)
+internal/token/     # token format, generation, private load, no-replace create, replacement
+OPERATIONS.md       # serve, token, --connect, loopback-only, residual risks, lock_held guidance
+```
+
+**Structure Decision**: The router lives in `internal/mcp` because it must use the guard and framing types there; it
+never receives the owner or a writable store. Token handling is its own small package so that `serve`, `token` and
+the proxy share one parser without importing `internal/mcp` into the command for token work. The proxy path in
+`runStdio` returns before `runShell` opens the lock or the store.
+
+## Request and Lifecycle
+
+1. **Startup (`serve`)**: settings (refuse a non-loopback `listen`, refuse `connect`) → lock → store → token (load,
+   or create when absent; refuse an unsafe or invalid file with its remedy) → bind the listener → `prepareSending` →
+   owner attach → shared tool server → HTTP serve. Any failure before the owner attach ends without a connection
+   attempt (FR-002).
+2. **Request**: the ordered checks in [research R2](research.md#r2-what-the-router-itself-checks-and-in-what-order)
+   and [the endpoint contract](contracts/http-endpoint.md). A new session is created only by an `initialize` POST
+   and gets its own guard through `Server.Connect`. A refused request reaches neither the SDK nor any tool.
+3. **Session end**: `DELETE`, idle timeout, a guard failure (the guard closes its session), or daemon stop. A closed
+   session's ID is removed at once and answers 404.
+4. **Stop**: listener closed → every session closed (running calls cancelled through their session) → HTTP handlers
+   awaited up to 5 s → the existing owner, store and lock stop steps in their existing order. A late handler cannot
+   release the lock early: store and owner leases retain their accounting to actual return. A device storage fault,
+   terminal ingest failure, tool store failure, diagnostics failure or SDK internal error stops `serve` the same
+   way, with exit 1 (closes `docs/backlog/005-device-fault-command-wait.md` for `serve`).
+5. **Proxy (`stdio --connect`)**: settings → URL check → token read (private, capped) → relay. No lock, store, owner
+   or data directory creation. On stdin EOF: close the HTTP connection (sends `DELETE`), exit 0. On any HTTP or
+   frame failure: stderr reason, exit 1.
+
+### Resource Budgets
+
+Binary sizes. Design limits for owner review, not measurements. Boundary tests use the production constants.
+
+| Resource | Limit and enforcement | Boundary evidence |
+| --- | --- | --- |
+| Connections | 16 open; a connection over the limit is closed at accept without reading. | 16 held + 17th closed; a valid call on a freed slot succeeds. |
+| Request headers | 16 KiB (`MaxHeaderBytes`; Go adds its fixed 4 KiB slack), 5 s to read them. | 16 KiB accepted, larger refused (431); slow-header connection closed at 5 s. |
+| Request body | 64 KiB; 512 KiB only for a `tools/call` of a send tool, as `stdio` frames. Read through a 512 KiB + 1 cap; 15 s to read. | Exact and +1 byte for both bounds; a 65 KiB non-send call refused (413) before the SDK; slow body closed at 15 s. |
+| Response | 8 MiB per message, checked before encoding (the stdio output preflight, applied to the session's connection); write timeout 2 min 30 s. | A maximum-size reply delivered; an over-size reply closes only its session; a send held for 2 min 14 s still replies. |
+| Keep-alive | 60 s idle per connection. | Idle connection closed at 60 s. |
+| Sessions | 8 open; 10 min without a request closes a session; the guard's per-session limits (one tool call, four active requests, 1,024 notifications) unchanged. | 9th `initialize` gets 503 and no session; an idle session closes at 10 min and its ID answers 404. |
+| In flight | 16 POST/DELETE requests across all sessions. | 17th gets 503 before the SDK; the next request after one ends succeeds. |
+| Process-wide policies | Existing: one send at a time and the send/lookup rate limits, the store's admission, the download cache's single slot. Shared by all sessions. | Two sessions' concurrent sends: one runs, the other `busy`; the rate limit counts both sessions. |
+| Refusal reporting | Per-reason counters for HTTP refusals (host/origin, auth, path, method, body, session, capacity); one summary line per reason at most once per 60 s; no client data in it. | 10,000 unauthenticated requests produce at most one summary line per minute and no diagnostics-queue failure. |
+| Proxy | Each response body capped at 8 MiB + 64 KiB; 5 s to connect; 2 min 45 s per request; no retries, no redirects, no proxy; stdio frame bounds as embedded `stdio`. | Over-size response, redirect, slow daemon, daemon stopped mid-call: stderr reason, exit 1, stdout protocol-only. |
+| Token file | Read at most 128 bytes; exact format only. | 129-byte file and malformed contents refused with the remedy, unchanged. |
+
+## Feasibility and Review Gates
+
+Before implementation, commit `feasibility.md` marked **Verified**, with harness sources under
+`specs/010-http-daemon-connect/testdata/feasibility/` (explicit `go test` commands in this module, not production
+packages), recording the source commit, commands and the native OS/architecture of each run:
+
+- **F1 Session router on the exported transport**: with `StreamableServerTransport` connected through
+  `Server.Connect` (guard attached, `connection.server` and `toolLookup` left nil), the SDK `StreamableClientTransport`
+  completes `initialize`, `notifications/initialized`, `tools/list`, a `tools/call`, a guard `busy` reply, a
+  `notifications/cancelled` for a running call, and `DELETE`; a closed session answers 404. Record any behaviour that
+  differs from the SDK handler.
+- **F2 Admission before dispatch**: with a session's tool credit held, further calls get `busy` without starting a
+  handler; with the in-flight and session limits reached, requests are refused before the SDK reads the body; an
+  over-size body never reaches `readBatch`.
+- **F3 Stop and quiet stop**: closing sessions while a tool runs cancels it, handlers return, the HTTP server stops
+  within its wait, and the simulator's quiet-stop check still passes with the HTTP server running and after it stops
+  (no counted goroutine left).
+- **F4 Relay**: the proxy over the real router passes every message unchanged, refuses redirects and over-size
+  responses, dials only loopback (a `localhost` mapped elsewhere is refused), sends `DELETE` on stdin EOF, and keeps
+  stdout protocol-only when the daemon stops mid-call.
+- **F5 SDK error latch**: list which authenticated client inputs reach the SDK server logger at error level through
+  the HTTP transport, and show that unauthenticated or router-refused requests never do.
+
+Run F1–F4 natively on Windows, Linux and macOS (local or approved CI runners); WSL2 and cross-builds are not native
+evidence. If a gate fails, revise this design (for example, fall back to the SDK handler with a pre-dispatch HTTP
+guard) rather than accept a gap; an SDK pin change is an owner decision. The owner-judge design PASS must cover the
+committed feasibility evidence and tasks before `/speckit-implement`; the code PASS and native evidence precede the
+pull request. Record unrun controls as not verified in `verification.md`.
+
+## Abuse Cases (negative tests, synthetic data)
+
+- Every method and path without, with a wrong, a malformed, a `Basic`-scheme, a duplicated or an old token: 401,
+  no session, no tool, no store read (SC-002).
+- `Origin` present (any value), `Host` of another name or port, DNS-rebinding style `Host`: 403 before the token check.
+- Session ID guessed, reused after `DELETE`, after idle timeout, after restart: 404; a session ID without the token:
+  401.
+- Batch body, two messages, deep nesting, duplicate keys, a 65 KiB non-send call, a 513 KiB send call: refused before
+  the SDK, nothing sent or written.
+- Send and download over HTTP and `--connect` with an empty `send_allowed_recipients` and with
+  `media_download_enabled = false`: denied as over `stdio`, nothing sent, fetched or written; rate limits counted
+  across sessions.
+- `--listen 0.0.0.0:8000`, a LAN address, `[::]`, a host name, port 0: startup refused, no connection attempt.
+- `--connect` with `https`, a LAN address, credentials in the URL, a query, a fragment, another path, a redirect from
+  the daemon, a missing or unsafe token file: refused with a stderr reason, stdout empty, no lock or store opened.
+- Token file as a link, with extra permissions, with a second hard link, truncated, over 128 bytes: refused unchanged
+  with the remedy, natively per platform.
+
+## Complexity Tracking
+
+No constitutional deviations requested.

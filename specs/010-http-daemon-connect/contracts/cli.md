@@ -1,0 +1,62 @@
+# Contract: Commands
+
+Only the changes of this feature. Exit codes: 0 success, 1 failure, 2 usage or invalid configuration, as today.
+
+## `whatsapp-mcp serve`
+
+```text
+whatsapp-mcp serve [--listen <host:port>] [--data-dir <dir>] [other existing settings]
+```
+
+1. Validates settings. A non-loopback or malformed `listen`, or any `connect` value: exit 2, nothing opened.
+2. Takes the data directory lock (`lock_held` as today), opens the store.
+3. Loads `<data dir>/http-token`, or creates it when absent. Unsafe or invalid file: exit 1 with the problem and the
+   fix (`token --new` for invalid content; the platform's permission command for an unsafe file); the file is not
+   changed. The token is never printed.
+4. Binds the listen address. Failure (in use, not permitted): exit 1 naming the address, before any WhatsApp
+   connection.
+5. Checks the send directories, opens the saved session (existing startup and recovery behaviour), registers the
+   same tools as `stdio` under the same policies, and serves [the HTTP endpoint](http-endpoint.md).
+6. Stops on SIGINT, SIGTERM, Ctrl+C or Ctrl+Break: exit 0 after an orderly stop. Stops with exit 1 after a device
+   storage fault, terminal ingest failure, tool store failure, diagnostics failure or SDK internal error.
+
+Logs and diagnostics go to stderr. Nothing is written to stdout.
+
+## `whatsapp-mcp stdio --connect <url>`
+
+```text
+whatsapp-mcp stdio --connect http://127.0.0.1:8000/mcp [--data-dir <dir>]
+```
+
+- `url`: `http`, host `127.x.y.z`, `[::1]` or `localhost`, path `/mcp`, no credentials, query or fragment. Anything
+  else: exit 2, stdout empty.
+- Reads the token from `<data dir>/http-token` (same checks as `serve`; absent: exit 1, "no token: start `serve`
+  first"). Never takes the lock, opens the store or creates the data directory.
+- Relays MCP messages between stdin/stdout and the daemon, unchanged. stdout carries protocol messages only;
+  diagnostics go to stderr. Input frames: 64 KiB, 512 KiB for a send call; output frames 8 MiB.
+- Settings that only apply to an embedded session (send, download, ffmpeg, retention), when set by flag, environment
+  or `config.toml`, are named on stderr as not applied; the daemon's own settings decide.
+- stdin EOF: ends the daemon session (`DELETE`), exit 0. Daemon unreachable, token refused, session lost, redirect,
+  over-size response or a non-loopback peer: stderr reason, exit 1. No fallback to an embedded session, no retry.
+
+## `whatsapp-mcp stdio` (embedded, unchanged otherwise)
+
+On `lock_held` the message adds: "If `serve` is running, use `stdio --connect http://<listen>/mcp`. Do not kill the
+holder: an unclean stop needs offline recovery."
+
+## `whatsapp-mcp token` (new)
+
+```text
+whatsapp-mcp token [--data-dir <dir>]          # print
+whatsapp-mcp token --new [--data-dir <dir>]    # replace
+```
+
+- Print: writes the token and a newline to stdout, nothing else; works while `serve` runs (no lock). Absent: exit 1,
+  "no token yet: start `serve` once, or run `token --new`". Unsafe or invalid: exit 1 with the remedy, unchanged.
+- `--new`: takes the data directory lock (fails with `lock_held` while `serve` runs: "stop `serve` first"), writes
+  a new token, prints it, exit 0. Creates the data directory privately if it is missing. Every client must be given
+  the new token; old sessions ended when `serve` stopped.
+
+## `whatsapp-mcp status`
+
+Unchanged; it does not print the token or its file path content.
