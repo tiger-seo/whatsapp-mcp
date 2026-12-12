@@ -67,11 +67,10 @@ These came from reading the source. No probe has run. Each is a check the named 
   router must validate the header itself: an absent value or one of the stateful versions the server supports
   passes, and anything else gets `400`. F1 must record what an `initialize` asking for 2026-07-28 gets on this path.
   The endpoint contract says "refused by the transport with its standard error"; that holds only if F1 shows it.
-- **B3. `Server.guards` entries are never removed.** `Server.Connect` adds `s.guards[ss] = guard`
-  (`server.go:140`) and nothing deletes it. For `stdio`, with one session per process, this is harmless. For
-  `serve`, every session over the daemon's lifetime leaves an entry holding its guard and SDK session, so memory
-  grows without bound. F1 must count entries after repeated open and close cycles. The fix (remove the entry when the
-  session closes) is not in any task yet; T008 has to place it, for example in T019.
+- **B3. Corrected by F1: guard entries are released.** The first reading was wrong. `Server.Connect` adds
+  `s.guards[ss]` and `ServerSession.Wait` (`internal/mcp/server.go`) deletes it. No entry leaks if the router calls
+  `Wait` for every ended session, including one its guard closed. F1 counted 0 entries after 20 sessions. That call
+  is a requirement on T019, not a new fix.
 - **B4. The client already has an SSE event cap.** `StreamableClientTransport.MaxEventSize` can carry the proxy's
   8 MiB + 64 KiB response bound instead of, or as well as, a body wrapper. F4 must show which one stops an over-size
   reply, and that the stdio side still refuses an output frame over 8 MiB.
@@ -102,3 +101,88 @@ go vet ./specs/010-http-daemon-connect/testdata/feasibility/router ./specs/010-h
 Record for every run: source commit, exact command, date, OS/architecture, counts and the exit code read from the
 command itself. WSL2 and cross-builds are not native evidence. `**Status**: Verified` only when every gate passes or
 is listed as an owner-accepted limit or as the control of a named task.
+
+## F1 Session Router: FAILED
+
+2026-12-12, source `6eb7b49` plus the uncommitted harness `testdata/feasibility/router/router_test.go`,
+windows/amd64, go1.27.4, `CGO_ENABLED=0`. Linux and macOS: not run.
+
+| Command (package `./specs/010-http-daemon-connect/testdata/feasibility/router`) | Exit | Result |
+| --- | --- | --- |
+| `go vet <package>` | 0 | |
+| `go test -count=1 -v <package>` | 1 | 9 tests: 7 pass, 2 fail (`TestCancelKeepsSession`, both cases; `TestDisconnectKeepsSession`) |
+| `go test -count=20 -v -run 'TestCancelKeepsSession\|TestDisconnectKeepsSession\|TestCancelNotificationAlone' <package>` | 1 | cancel 20/20 fail in both cases, disconnect 20/20 fail, notification alone 20/20 pass |
+
+### The failure
+
+A client that cancels a call, or drops its POST, loses its whole session. The SDK transport cannot deliver the reply
+(`rejected by transport: undelivered message: stream not connected or already closed`), and
+`guardedConnection.Write` treats every write error as fatal and closes the session. Over `stdio` the reply goes to
+the pipe and the session continues. The SDK client cancels this way by default: it closes the POST and sends
+`notifications/cancelled`. A handler that returns promptly fails the same way as a slow one. Only the notification
+with the POST left open keeps the session.
+
+### Passed
+
+- SDK client with default options: `server/discover` (400 from the router's version check), fallback `initialize`
+  (negotiates 2025-11-25), `GET` 405, `notifications/initialized`, `tools/list` (5 read tools), `tools/call`,
+  `DELETE` 204; the closed ID then answers 404.
+- A second call while the credit is held returns the `busy` tool result; one backend call.
+- `DELETE` during a running call cancels it and returns 204; the caller gets `request terminated without response`.
+- A reply over the wrapper's limit closes only its session (404 afterwards); the other session still works.
+- 0 guard entries after 20 sessions, half closed by the client and half by the guard.
+- The SDK error latch did not fire in any test that passed.
+
+### Differences from the SDK handler, and protocol versions
+
+| Request without a session | With the router's version check | Without it |
+| --- | --- | --- |
+| `initialize` asking 2026-07-28, no header | 200, negotiated 2025-11-25 | same |
+| `initialize` asking 2026-07-28, header | 400 plain text (router) | 400 JSON-RPC `-32020`, missing `Mcp-Method` |
+| `initialize` asking 2025-06-18 | 200, 2025-06-18 | same |
+| `initialize`, header `1999-01-01` | 400 (router) | **200, accepted** |
+| `server/discover` | 400 (router) | 400 (no session) |
+
+So the router needs its own `MCP-Protocol-Version` check, and the endpoint contract's "refused by the transport with
+its standard error" is not what happens. `DELETE` is the router's own (B1). The SDK client logs nothing fatal on the
+400 to `server/discover`.
+
+### Limits
+
+- Read tools and a synthetic backend only; no send or download.
+- The over-size test lowers the wrapper's limit to 64 bytes. The harness copies only the size rule: the production
+  preflight is unexported, and the 8 MiB boundary is not measured here.
+- The router is a stub: no Host, Origin, token or slot checks (F2 covers limits).
+
+### Design revision (approved by the owner 2026-12-12, rerun below)
+
+The T018 wrapper between the guard and the SDK transport drops a reply the transport cannot deliver: after the size
+check passes, an error from the inner `Write` is reported to the guard as success. The guard then releases the
+request's credit and keeps the session. An over-size or unencodable reply still returns an error and closes the
+session. `guardedConnection` and `stdio` stay unchanged. Consequences to accept: a reply lost this way, including a
+send result, is not redelivered; a reader stalled past the write timeout loses its connection and keeps its session,
+as T014 already expects. The SDK's error values are in an internal package, so the wrapper cannot single out the
+undelivered case; its other causes are a session that is already closing.
+
+Open for F4: an SDK client behind `stdio --connect` also sends `server/discover` first. The router's 400 is an HTTP
+failure, which the plan says ends the relay. Not probed yet.
+
+## F1 Rerun with the Revised Wrapper: Passed on Windows
+
+2026-12-12, source `6eb7b49` plus the uncommitted harness and design edits
+([research R8](research.md#r8-replies-that-cannot-be-delivered)), windows/amd64, go1.27.4, `CGO_ENABLED=0`. The
+harness changed: the wrapper discards an undeliverable reply, the router checks the version header on `POST` only and
+after the method, and the cancel and disconnect cases also require that no request stream is left. Linux and macOS:
+not run (T007).
+
+| Command (package as above) | Exit | Result |
+| --- | --- | --- |
+| `go vet <package>` | 0 | |
+| `go test -count=1 -v <package>` | 0 | 9 of 9 tests pass |
+| `go test -count=20 <package>` | 0 | pass |
+
+A cancelled call and a dropped POST now leave the session open: the next call succeeds, the session holds only its
+standalone stream, and no request stays registered. The over-size reply still closes only its session.
+
+Not shown: a reader that stalls until the write timeout (T014), and a send whose reply is discarded (no send tool in
+the probe). The other limits of the first run still apply.

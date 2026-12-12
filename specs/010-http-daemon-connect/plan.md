@@ -100,9 +100,12 @@ the proxy share one parser without importing `internal/mcp` into the command for
    attempt (FR-002).
 2. **Request**: the ordered checks in [research R2](research.md#r2-what-the-router-itself-checks-and-in-what-order)
    and [the endpoint contract](contracts/http-endpoint.md). A new session is created only by an `initialize` POST
-   and gets its own guard through `Server.Connect`. A refused request reaches neither the SDK nor any tool.
+   and gets its own guard through `Server.Connect`. A refused request reaches neither the SDK nor any tool. A client
+   that cancels a call or drops its request keeps its session: the response wrapper discards the reply it cannot
+   deliver ([research R8](research.md#r8-replies-that-cannot-be-delivered)).
 3. **Session end**: `DELETE`, idle timeout, a guard failure (the guard closes its session), or daemon stop. A closed
-   session's ID is removed at once and answers 404.
+   session's ID is removed at once and answers 404, and the router waits for the session so that its guard entry is
+   released.
 4. **Stop** (the HTTP stop step is registered last, so the lifecycle's reverse order runs it first. `serve` uses its
    own lifecycle limit, `serveShutdownTimeout` = 5 s HTTP wait + the owner's unchanged 10 s `StopBound` = 15 s. The
    owner's limit still starts at `BeginStop`, so the quiet-stop window is the one that was measured. Embedded `stdio`
@@ -124,7 +127,7 @@ Binary sizes. Design limits for owner review, not measurements. Boundary tests u
 | Connections | 16 open; a connection over the limit is closed at accept without reading. | 16 held + 17th closed; a valid call on a freed slot succeeds. |
 | Request headers | 16 KiB (`MaxHeaderBytes`; Go adds its fixed 4 KiB slack), 5 s to read them. | 16 KiB accepted, larger refused (431); slow-header connection closed at 5 s. |
 | Request body | 64 KiB; 512 KiB only for a `tools/call` of a send tool, as `stdio` frames. Read through a 512 KiB + 1 cap; 15 s to read. | Exact and +1 byte for both bounds; a 65 KiB non-send call refused (413) before the SDK; slow body closed at 15 s. |
-| Response | 8 MiB per message, checked before encoding (the stdio output preflight, in a wrapper between the session's guard and its SDK transport); write timeout 2 min 30 s. | A maximum-size reply delivered; an over-size reply closes only its session; a send held for 2 min 14 s still replies; a reader that stalls is cut off at 2 min 30 s. |
+| Response | 8 MiB per message, checked before encoding (the stdio output preflight, in a wrapper between the session's guard and its SDK transport); write timeout 2 min 30 s. | A maximum-size reply delivered; an over-size reply closes only its session; a cancelled or dropped request leaves its session open; a send held for 2 min 14 s still replies; a reader that stalls is cut off at 2 min 30 s and keeps its session. |
 | Keep-alive | 60 s idle per connection. | Idle connection closed at 60 s. |
 | Sessions | 8 open; 10 min without a request closes a session; the guard's per-session limits (one tool call, four active requests, 1,024 notifications) unchanged. At most 8 tool calls run at once across all sessions (one tool credit per session × 8 sessions). | 9th `initialize` gets 503 and no session; an idle session closes at 10 min and its ID answers 404; with 8 sessions each running a tool call, a further `tools/call` gets `busy` and succeeds once one ends. |
 | In flight | 16 POST/DELETE requests across all sessions. | 17th gets 503 before the SDK; the next request after one ends succeeds. |
@@ -145,7 +148,8 @@ packages), recording the source commit, commands and the native OS/architecture 
   completes `initialize`, `notifications/initialized`, `tools/list`, a `tools/call`, a guard `busy` reply, a
   `notifications/cancelled` for a running call, and `DELETE`; a closed session answers 404. Record any behaviour that
   differs from the SDK handler. A wrapper between the guard and the SDK transport refuses an over-size reply with
-  the stdio preflight and size check, and closes only that session.
+  the stdio preflight and size check, and closes only that session. A call the client cancels, and a request it
+  drops, leave the session open with its tool credit free: the wrapper discards the undeliverable reply.
 - **F2 Admission before dispatch**: with a session's tool credit held, further calls get `busy` without starting a
   handler; with the in-flight and session limits reached, requests are refused before they reach the SDK (the
   router reads and checks the body before the session and in-flight checks; the 16-connection limit bounds that

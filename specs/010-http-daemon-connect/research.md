@@ -31,6 +31,8 @@ second implementation. Stateless mode (`Stateless: true`) creates a session per 
 supports the 2026-07-28 protocol that the guard does not know; rejected. Forking the SDK is a dependency change and
 an owner decision; not needed.
 
+R8 adds what the wrapper between the guard and the SDK transport does with a reply that cannot be delivered.
+
 ## R2. What the router itself checks, and in what order
 
 **Decision**: Every request passes these checks in order, each refusal ending the request without touching later
@@ -162,3 +164,27 @@ bounded and reads do not need it, but the bind must still precede the connect; t
   offers sending") still applies, and this plan adds `serve` to its scope.
 - **SDK internal error latch**: as in `stdio`, an SDK internal error stops the process (exit 1). Only authenticated
   traffic reaches the SDK; feasibility item F5 lists which client inputs can trigger it.
+
+## R8. Replies that cannot be delivered
+
+Added 2026-12-12 after gate F1 failed ([feasibility](feasibility.md#f1-session-router-failed)); approved by the owner
+the same day.
+
+**Decision**: The wrapper between the session's guard and its SDK transport checks the reply's size first. An
+over-size or unencodable reply returns an error, so the guard closes the session. An error from the SDK transport's
+own `Write` is reported to the guard as success: the reply is discarded, the request's credit is released and the
+session stays open. `guardedConnection` and `stdio` do not change.
+
+**Rationale**: Over HTTP each reply belongs to one POST. When the client cancels or drops that POST, the transport
+returns `stream not connected or already closed`, and the guard treats any write error as fatal. The SDK client
+cancels by closing the POST, so an ordinary cancellation ended the session. Over `stdio` the same reply is written to
+the pipe and the session continues.
+
+**Consequences**: A discarded reply is never redelivered, including a send result: the client cannot tell from the
+session whether the message went. A reader that stalls past the write timeout loses its connection and keeps its
+session. The SDK's error values are in an internal package, so the wrapper cannot single out the undelivered case;
+the other known causes are a session that is already closing.
+
+**Alternatives considered**: Changing `guardedConnection` to tolerate write errors: weakens `stdio`, where a failed
+write means the pipe is broken. Matching the error text: breaks silently with a pin change. An `EventStore` so that
+replies can be replayed: adds retained message data and resumption, which the feature does not offer.

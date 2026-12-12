@@ -20,7 +20,7 @@ SDK, a tool, the store or the account.
 | 3 | Exactly one `Authorization` header, scheme `Bearer` (case-insensitive), value equal to the token (constant time) | `401`, `WWW-Authenticate: Bearer`, plain text `unauthorized`. |
 | 4 | Path is `/mcp` | `404`, plain text `not found`. |
 | 5 | Method `POST` or `DELETE` | `405`, `Allow: POST, DELETE` (this includes `GET`: no standalone event stream is offered). |
-| 6 | `POST`: `Content-Type: application/json`; `Accept` includes `application/json` and `text/event-stream`; no `Last-Event-ID` | `415` or `400`. |
+| 6 | `POST`: `Content-Type: application/json`; `Accept` includes `application/json` and `text/event-stream`; no `Last-Event-ID`; `MCP-Protocol-Version`, if present, is `2024-11-05`, `2025-03-26`, `2025-06-18` or `2025-11-25` | `415` or `400`. |
 | 7 | `POST` body: one JSON-RPC message (no batch), valid under the stdio frame rules, at most 64 KiB, or 512 KiB for `tools/call` of `send_message`, `send_file` or `send_audio_message`; read within 15 s | `413` (size) or `400` (shape). |
 | 8 | Session: without `Mcp-Session-Id` only `initialize` is accepted and creates a session if fewer than 8 are open; with it, the ID must name an open session and the message must not be `initialize` | `400` (no ID, not `initialize`; or `initialize` with an ID), `503` with `Retry-After: 5` (no session slot), `404` (unknown or closed ID). |
 | 9 | Fewer than 16 requests in flight across all sessions | `503`, `Retry-After: 1`. |
@@ -34,14 +34,17 @@ the session's guard, which answers it as over `stdio`.
 ## Accepted requests
 
 - `POST` with `initialize`: creates the session; the reply carries `Mcp-Session-Id`. Protocol versions are those the
-  pinned SDK supports for stateful sessions; the 2026-07-28 per-request protocol is refused by the transport with
-  its standard error.
+  pinned SDK supports for stateful sessions; an `initialize` that asks for 2026-07-28 is answered with 2025-11-25.
+  The 2026-07-28 per-request protocol is not offered: the router's check 6 refuses its version header, so a client
+  that tries `server/discover` first gets `400` and falls back to `initialize`.
 - `POST` with a request in an open session: passes the session's admission guard, then the SDK. The reply is an SSE
   stream carrying exactly that request's response. Guard and tool refusals (`busy`, invalid parameters, rate limits,
   policy denials) are the same JSON-RPC and tool results as over `stdio`.
 - `POST` with a notification or response: `202 Accepted` with no body (the guard accepts only
   `notifications/initialized` once and `notifications/cancelled`, as on `stdio`).
 - `DELETE` with an open session's ID: closes it (running calls cancelled), `204`.
+- A call the client cancels, and a request it drops before the reply, leave the session open. A reply that cannot be
+  delivered is discarded and not redelivered; after a send, the client cannot learn the result from this endpoint.
 
 ## Time and size bounds
 
