@@ -64,17 +64,23 @@ one needs is a speculative option (Principle IX). Checking the token after the p
 **Decision**: The token is 32 bytes from `crypto/rand`, encoded as unpadded base64url with the prefix `wamcp_`
 (49 ASCII characters), stored with one trailing newline in `<data dir>/http-token`. `serve` creates it under the
 data directory lock when it is missing: a private exclusive temporary file in the data directory
-(`private.OpenFile` with `O_CREATE|O_EXCL`), write, sync, then publish with `os.Link` to the final name (fails if
-the name exists) and remove the temporary name. Reading uses `private.CheckFile` and `private.OpenFile`, caps the read
+(`private.OpenFile` with `O_CREATE|O_EXCL`, named `http-token.tmp-<random>`), write, sync, then publish with a
+no-replace rename to the final name (`renameat2 RENAME_NOREPLACE` on Linux, `renameatx_np RENAME_EXCL` on macOS, a
+rename by handle without replacing an existing name on Windows, as `internal/private` already does for the media
+cache); an existing entry makes it fail and the temporary file is removed. Under the lock, `serve` and
+`token --new` remove leftover temporary names that match the pattern and are private regular files. `token --new`
+checks an existing `http-token` first: an invalid but private regular file is replaced by a rename over it; a link,
+a file with more than one hard link or a non-private file is refused unchanged with its remedy. Reading uses `private.CheckFile` and `private.OpenFile`, caps the read
 at 128 bytes, and accepts only the exact format. A new `token` command prints it (`whatsapp-mcp token`, no lock,
 read-only) or replaces it (`whatsapp-mcp token --new`, under the data directory lock, so it fails with `lock_held`
 while `serve` runs). The proxy reads the same file.
 
 **Rationale**: 32 bytes meets F04's recommendation. The prefix makes the value recognisable to secret scanners and
 in a client configuration. The lock makes replacement imply a restart of `serve`, so "the old token fails on
-existing sessions" holds by construction: sessions do not survive the process. The link-based publish never
-replaces an existing entry and never exposes a half-written token; on a filesystem without hard links it fails
-closed with a clear message. Printing is an explicit separate command, so it can never write into an active stdio
+existing sessions" holds by construction: sessions do not survive the process. The no-replace rename never
+replaces an existing entry, never exposes a half-written token and, unlike a hard-link publish, never leaves the
+final name with a second link if the process stops between two steps; where the filesystem does not support it, it
+fails closed with a clear message. Printing is an explicit separate command, so it can never write into an active stdio
 MCP stream (F04).
 
 **Alternatives considered**: A `token` setting (flag/environment/TOML): puts the secret into process listings,

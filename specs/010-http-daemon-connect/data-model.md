@@ -18,8 +18,11 @@ present + unsafe/invalid ──serve / token / --connect──▶ refused, uncha
 ```
 
 - Created only by `serve` (when absent) and replaced only by `token --new`, both holding the data directory lock:
-  private exclusive temporary file, write, sync, then no-replace link to the final name (create) or rename over it
-  (replace); the temporary name is removed in every outcome.
+  private exclusive temporary file (`http-token.tmp-<random>`), write, sync, then no-replace rename to the final
+  name (create) or rename over it (replace); the temporary name is removed in every outcome. Leftover temporary
+  names from a stopped process are removed under the lock when they are private regular files.
+- `token --new` replaces an invalid but private regular file; it refuses a link, a file with more than one hard
+  link or a non-private file unchanged, with the remedy.
 - Read by `serve` (once, at startup), `token` (print) and `stdio --connect` (once, at start), none of which changes
   it.
 - A running `serve` keeps the value it read; a replacement takes effect at the next `serve` start, which also ends
@@ -33,8 +36,7 @@ present + unsafe/invalid ──serve / token / --connect──▶ refused, uncha
 | `connect` | `--connect` / `WHATSAPP_MCP_CONNECT` / not allowed in the file | empty (embedded) | Absolute `http` URL, host a loopback literal or `localhost`, explicit or default port, path exactly `/mcp`, no user info, query or fragment. Used by `stdio` only; set for any other command it fails at startup. |
 
 `connect` is not a file key so that a shared `config.toml` cannot turn every `stdio` start into a proxy. The help
-text of `media_download_enabled`, `send_allowed_recipients` and `send_allowed_dirs` changes from "embedded stdio" to
-"stdio and serve".
+text of `media_download_enabled` changes from "embedded stdio" to "stdio and serve".
 
 ## HTTP session (in memory, daemon only)
 

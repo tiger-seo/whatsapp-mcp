@@ -81,7 +81,7 @@ specs/010-http-daemon-connect/
 
 ```text
 cmd/whatsapp-mcp/   # serve wiring and order, shared tool wiring with stdio, token command, --connect path, lock hint
-internal/config/    # listen and connect settings, validation, help text of the download and send settings
+internal/config/    # listen and connect settings, validation, help text of the download setting
 internal/mcp/       # HTTP session router (http.go), HTTP limits and refusal summary, proxy relay (proxy.go)
 internal/token/     # token format, generation, private load, no-replace create, replacement
 OPERATIONS.md       # serve, token, --connect, loopback-only, residual risks, lock_held guidance
@@ -103,8 +103,11 @@ the proxy share one parser without importing `internal/mcp` into the command for
    and gets its own guard through `Server.Connect`. A refused request reaches neither the SDK nor any tool.
 3. **Session end**: `DELETE`, idle timeout, a guard failure (the guard closes its session), or daemon stop. A closed
    session's ID is removed at once and answers 404.
-4. **Stop**: listener closed → every session closed (running calls cancelled through their session) → HTTP handlers
-   awaited up to 5 s → the existing owner, store and lock stop steps in their existing order. A late handler cannot
+4. **Stop** (the HTTP stop step is registered last, so the lifecycle's reverse order runs it first. `serve` uses its
+   own lifecycle limit, `serveShutdownTimeout` = 5 s HTTP wait + the owner's unchanged 10 s `StopBound` = 15 s. The
+   owner's limit still starts at `BeginStop`, so the quiet-stop window is the one that was measured. Embedded `stdio`
+   keeps `shutdownTimeout` = 10 s): listener closed → every session closed (running calls cancelled through their
+   session) → HTTP handlers awaited up to 5 s → the existing owner, store and lock stop steps in their existing order. A late handler cannot
    release the lock early: store and owner leases retain their accounting to actual return. A device storage fault,
    terminal ingest failure, tool store failure, diagnostics failure or SDK internal error stops `serve` the same
    way, with exit 1 (closes `docs/backlog/005-device-fault-command-wait.md` for `serve`).
@@ -121,14 +124,15 @@ Binary sizes. Design limits for owner review, not measurements. Boundary tests u
 | Connections | 16 open; a connection over the limit is closed at accept without reading. | 16 held + 17th closed; a valid call on a freed slot succeeds. |
 | Request headers | 16 KiB (`MaxHeaderBytes`; Go adds its fixed 4 KiB slack), 5 s to read them. | 16 KiB accepted, larger refused (431); slow-header connection closed at 5 s. |
 | Request body | 64 KiB; 512 KiB only for a `tools/call` of a send tool, as `stdio` frames. Read through a 512 KiB + 1 cap; 15 s to read. | Exact and +1 byte for both bounds; a 65 KiB non-send call refused (413) before the SDK; slow body closed at 15 s. |
-| Response | 8 MiB per message, checked before encoding (the stdio output preflight, applied to the session's connection); write timeout 2 min 30 s. | A maximum-size reply delivered; an over-size reply closes only its session; a send held for 2 min 14 s still replies. |
+| Response | 8 MiB per message, checked before encoding (the stdio output preflight, in a wrapper between the session's guard and its SDK transport); write timeout 2 min 30 s. | A maximum-size reply delivered; an over-size reply closes only its session; a send held for 2 min 14 s still replies; a reader that stalls is cut off at 2 min 30 s. |
 | Keep-alive | 60 s idle per connection. | Idle connection closed at 60 s. |
-| Sessions | 8 open; 10 min without a request closes a session; the guard's per-session limits (one tool call, four active requests, 1,024 notifications) unchanged. | 9th `initialize` gets 503 and no session; an idle session closes at 10 min and its ID answers 404. |
+| Sessions | 8 open; 10 min without a request closes a session; the guard's per-session limits (one tool call, four active requests, 1,024 notifications) unchanged. At most 8 tool calls run at once across all sessions (one tool credit per session × 8 sessions). | 9th `initialize` gets 503 and no session; an idle session closes at 10 min and its ID answers 404; with 8 sessions each running a tool call, a further `tools/call` gets `busy` and succeeds once one ends. |
 | In flight | 16 POST/DELETE requests across all sessions. | 17th gets 503 before the SDK; the next request after one ends succeeds. |
 | Process-wide policies | Existing: one send at a time and the send/lookup rate limits, the store's admission, the download cache's single slot. Shared by all sessions. | Two sessions' concurrent sends: one runs, the other `busy`; the rate limit counts both sessions. |
-| Refusal reporting | Per-reason counters for HTTP refusals (host/origin, auth, path, method, body, session, capacity); one summary line per reason at most once per 60 s; no client data in it. | 10,000 unauthenticated requests produce at most one summary line per minute and no diagnostics-queue failure. |
+| Refusal reporting | Per-reason counters for HTTP refusals (`host_origin`, `unauthenticated`, `not_found`, `method`, `body`, `session`, `capacity`); one summary line per reason at most once per 60 s; no client data in it. | 10,000 unauthenticated requests produce at most one summary line per minute and no diagnostics-queue failure. |
 | Proxy | Each response body capped at 8 MiB + 64 KiB; 5 s to connect; 2 min 45 s per request; no retries, no redirects, no proxy; stdio frame bounds as embedded `stdio`. | Over-size response, redirect, slow daemon, daemon stopped mid-call: stderr reason, exit 1, stdout protocol-only. |
 | Token file | Read at most 128 bytes; exact format only. | 129-byte file and malformed contents refused with the remedy, unchanged. |
+| Stop | HTTP step: at most 5 s (listener, sessions, handlers). Owner: 10 s from `BeginStop`, unchanged. Whole `serve` stop: 15 s (`serveShutdownTimeout`); past it, exit 1 and "shutdown timed out", cleanup not abandoned. | A stop with an idle daemon finishes in under 10 s with exit 0; a handler that ignores cancellation: the `http` step returns at 5 s, the owner still gets its full 10 s, exit 0 if both finish within 15 s. |
 
 ## Feasibility and Review Gates
 
@@ -140,10 +144,12 @@ packages), recording the source commit, commands and the native OS/architecture 
   `Server.Connect` (guard attached, `connection.server` and `toolLookup` left nil), the SDK `StreamableClientTransport`
   completes `initialize`, `notifications/initialized`, `tools/list`, a `tools/call`, a guard `busy` reply, a
   `notifications/cancelled` for a running call, and `DELETE`; a closed session answers 404. Record any behaviour that
-  differs from the SDK handler.
+  differs from the SDK handler. A wrapper between the guard and the SDK transport refuses an over-size reply with
+  the stdio preflight and size check, and closes only that session.
 - **F2 Admission before dispatch**: with a session's tool credit held, further calls get `busy` without starting a
-  handler; with the in-flight and session limits reached, requests are refused before the SDK reads the body; an
-  over-size body never reaches `readBatch`.
+  handler; with the in-flight and session limits reached, requests are refused before they reach the SDK (the
+  router reads and checks the body before the session and in-flight checks; the 16-connection limit bounds that
+  memory, at most 16 × 512 KiB); an over-size body never reaches `readBatch`.
 - **F3 Stop and quiet stop**: closing sessions while a tool runs cancels it, handlers return, the HTTP server stops
   within its wait, and the simulator's quiet-stop check still passes with the HTTP server running and after it stops
   (no counted goroutine left).

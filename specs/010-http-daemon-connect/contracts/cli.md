@@ -34,8 +34,9 @@ whatsapp-mcp stdio --connect http://127.0.0.1:8000/mcp [--data-dir <dir>]
   first"). Never takes the lock, opens the store or creates the data directory.
 - Relays MCP messages between stdin/stdout and the daemon, unchanged. stdout carries protocol messages only;
   diagnostics go to stderr. Input frames: 64 KiB, 512 KiB for a send call; output frames 8 MiB.
-- Settings that only apply to an embedded session (send, download, ffmpeg, retention), when set by flag, environment
-  or `config.toml`, are named on stderr as not applied; the daemon's own settings decide.
+- Settings that only apply to an embedded session (send, download, ffmpeg, retention), when set by flag or
+  environment, are named on stderr in one line as not applied; the daemon's own settings decide. Values in
+  `config.toml` are the daemon's policy and are not reported.
 - stdin EOF: ends the daemon session (`DELETE`), exit 0. Daemon unreachable, token refused, session lost, redirect,
   over-size response or a non-loopback peer: stderr reason, exit 1. No fallback to an embedded session, no retry.
 
@@ -55,7 +56,9 @@ whatsapp-mcp token --new [--data-dir <dir>]    # replace
   "no token yet: start `serve` once, or run `token --new`". Unsafe or invalid: exit 1 with the remedy, unchanged.
 - `--new`: takes the data directory lock (fails with `lock_held` while `serve` runs: "stop `serve` first"), writes
   a new token, prints it, exit 0. Creates the data directory privately if it is missing. Every client must be given
-  the new token; old sessions ended when `serve` stopped.
+  the new token; old sessions ended when `serve` stopped. If `http-token` exists, `--new` checks it first: an
+  invalid but private regular file is replaced; a link, a file with more than one hard link or a non-private file:
+  exit 1 with the same problem and fix as `serve`, nothing changed.
 
 ## `whatsapp-mcp status`
 

@@ -22,10 +22,14 @@ SDK, a tool, the store or the account.
 | 5 | Method `POST` or `DELETE` | `405`, `Allow: POST, DELETE` (this includes `GET`: no standalone event stream is offered). |
 | 6 | `POST`: `Content-Type: application/json`; `Accept` includes `application/json` and `text/event-stream`; no `Last-Event-ID` | `415` or `400`. |
 | 7 | `POST` body: one JSON-RPC message (no batch), valid under the stdio frame rules, at most 64 KiB, or 512 KiB for `tools/call` of `send_message`, `send_file` or `send_audio_message`; read within 15 s | `413` (size) or `400` (shape). |
-| 8 | Session: without `Mcp-Session-Id` only `initialize` is accepted and creates a session if fewer than 8 are open; with it, the ID must name an open session | `400` (no ID, not `initialize`), `503` with `Retry-After: 5` (no session slot), `404` (unknown or closed ID). |
+| 8 | Session: without `Mcp-Session-Id` only `initialize` is accepted and creates a session if fewer than 8 are open; with it, the ID must name an open session and the message must not be `initialize` | `400` (no ID, not `initialize`; or `initialize` with an ID), `503` with `Retry-After: 5` (no session slot), `404` (unknown or closed ID). |
 | 9 | Fewer than 16 requests in flight across all sessions | `503`, `Retry-After: 1`. |
 
 Refusal bodies are fixed short texts; they never echo a header, the path, the body or the token.
+
+The router reads and checks the body (check 7) before the session and in-flight checks (8 and 9). The 16-connection
+limit bounds that memory, at most 16 × 512 KiB. A request in a session that has not finished `initialize` passes to
+the session's guard, which answers it as over `stdio`.
 
 ## Accepted requests
 
