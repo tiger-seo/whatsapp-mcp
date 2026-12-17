@@ -110,7 +110,8 @@ the proxy share one parser without importing `internal/mcp` into the command for
    own lifecycle limit, `serveShutdownTimeout` = 5 s HTTP wait + the owner's unchanged 10 s `StopBound` = 15 s. The
    owner's limit still starts at `BeginStop`, so the quiet-stop window is the one that was measured. Embedded `stdio`
    keeps `shutdownTimeout` = 10 s): listener closed → every session closed (running calls cancelled through their
-   session) → HTTP handlers awaited up to 5 s → the existing owner, store and lock stop steps in their existing order. A late handler cannot
+   session) → HTTP handlers awaited up to 5 s → server closed (not `Shutdown`, which waits 5 s for a connection that
+   never sent a request, [feasibility F2](feasibility.md#findings-that-change-the-design)) → the existing owner, store and lock stop steps in their existing order. A late handler cannot
    release the lock early: store and owner leases retain their accounting to actual return. A device storage fault,
    terminal ingest failure, tool store failure, diagnostics failure or SDK internal error stops `serve` the same
    way, with exit 1 (closes `docs/backlog/005-device-fault-command-wait.md` for `serve`).
@@ -130,7 +131,7 @@ Binary sizes. Design limits for owner review, not measurements. Boundary tests u
 | Response | 8 MiB per message, checked before encoding (the stdio output preflight, in a wrapper between the session's guard and its SDK transport); write timeout 2 min 30 s. | A maximum-size reply delivered; an over-size reply closes only its session; a cancelled or dropped request leaves its session open; a send held for 2 min 14 s still replies; a reader that stalls is cut off at 2 min 30 s and keeps its session. |
 | Keep-alive | 60 s idle per connection. | Idle connection closed at 60 s. |
 | Sessions | 8 open; 10 min without a request closes a session; the guard's per-session limits (one tool call, four active requests, 1,024 notifications) unchanged. At most 8 tool calls run at once across all sessions (one tool credit per session × 8 sessions). | 9th `initialize` gets 503 and no session; an idle session closes at 10 min and its ID answers 404; with 8 sessions each running a tool call, a further `tools/call` gets `busy` and succeeds once one ends. |
-| In flight | 16 POST/DELETE requests across all sessions. | 17th gets 503 before the SDK; the next request after one ends succeeds. |
+| In flight | 16 POST/DELETE requests across all sessions. Held tool calls reach at most 8 (one per session); the rest are short requests, so the limit guards against bursts. | 17th gets 503 before the SDK; the next request after one ends succeeds. |
 | Process-wide policies | Existing: one send at a time and the send/lookup rate limits, the store's admission, the download cache's single slot. Shared by all sessions. | Two sessions' concurrent sends: one runs, the other `busy`; the rate limit counts both sessions. |
 | Refusal reporting | Per-reason counters for HTTP refusals (`host_origin`, `unauthenticated`, `not_found`, `method`, `body`, `session`, `capacity`); one summary line per reason at most once per 60 s; no client data in it. | 10,000 unauthenticated requests produce at most one summary line per minute and no diagnostics-queue failure. |
 | Proxy | Each response body capped at 8 MiB + 64 KiB; 5 s to connect; 2 min 45 s per request; no retries, no redirects, no proxy; stdio frame bounds as embedded `stdio`. | Over-size response, redirect, slow daemon, daemon stopped mid-call: stderr reason, exit 1, stdout protocol-only. |

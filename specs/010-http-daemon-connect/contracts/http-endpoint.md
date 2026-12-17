@@ -21,7 +21,7 @@ SDK, a tool, the store or the account.
 | 4 | Path is `/mcp` | `404`, plain text `not found`. |
 | 5 | Method `POST` or `DELETE` | `405`, `Allow: POST, DELETE` (this includes `GET`: no standalone event stream is offered). |
 | 6 | `POST`: `Content-Type: application/json`; `Accept` includes `application/json` and `text/event-stream`; no `Last-Event-ID`; `MCP-Protocol-Version`, if present, is `2024-11-05`, `2025-03-26`, `2025-06-18` or `2025-11-25` | `415` or `400`. |
-| 7 | `POST` body: one JSON-RPC message (no batch), valid under the stdio frame rules, at most 64 KiB, or 512 KiB for `tools/call` of `send_message`, `send_file` or `send_audio_message`; read within 15 s | `413` (size) or `400` (shape). |
+| 7 | `POST` body: one JSON-RPC message (no batch), valid under the stdio frame rules, at most 64 KiB, or 512 KiB for `tools/call` of `send_message`, `send_file` or `send_audio_message`; read within 15 s | `413` (size) or `400` (shape). A body far over the cap is not read to the end, so a client that keeps uploading may see its connection reset instead of the `413`. |
 | 8 | Session: without `Mcp-Session-Id` only `initialize` is accepted and creates a session if fewer than 8 are open; with it, the ID must name an open session and the message must not be `initialize` | `400` (no ID, not `initialize`; or `initialize` with an ID), `503` with `Retry-After: 5` (no session slot), `404` (unknown or closed ID). |
 | 9 | Fewer than 16 requests in flight across all sessions | `503`, `Retry-After: 1`. |
 

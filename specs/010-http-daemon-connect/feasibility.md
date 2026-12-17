@@ -2,8 +2,9 @@
 
 **Status**: Draft
 
-Gates F1–F5 of the [plan](plan.md#feasibility-and-review-gates). Nothing here is verified yet. This file records the
-baseline (T001) and the probe plan; T002–T007 add their results below.
+Gates F1–F5 of the [plan](plan.md#feasibility-and-review-gates). The baseline (T001), the probe plan and the results of
+T002–T006 on Windows and WSL2 are below. Linux and macOS native runs (T007) are not done, so the status stays
+`Draft`; see [T007](#t007-native-runs).
 
 ## Baseline and Probe Plan
 
@@ -186,3 +187,74 @@ standalone stream, and no request stays registered. The over-size reply still cl
 
 Not shown: a reader that stalls until the write timeout (T014), and a send whose reply is discarded (no send tool in
 the probe). The other limits of the first run still apply.
+
+## Probes F2 to F5: Passed on Windows and WSL2
+
+Source `88d3879` (the probes are committed there; the shared harness is `testdata/feasibility/harness`, a scratch copy
+of the F1 router with the endpoint contract's checks, the 16-connection accept limit and a bounded `Stop`).
+2026-12-17, go1.27.4, `CGO_ENABLED=0`, every exit code read from the command itself.
+
+| Gate | Package | What the probe shows | Windows result |
+| --- | --- | --- | --- |
+| F2 | `admission` | Held credit gives `busy` and starts no handler (5 calls, 1 handler). 8 sessions hold a call each: a 9th `initialize` gets `503`, `Retry-After: 5` and no session, further calls get `busy` from the guard, a call succeeds once one ends. With the in-flight limit lowered to 8 and 8 held, a request gets `503`, `Retry-After: 1` and does not reach the SDK; the next one succeeds. Bodies: exactly 64 KiB and exactly 512 KiB (send tool) pass, +1 byte, 65 KiB, 513 KiB, 1 MiB and 8 MiB get `413`, batches, two messages, bad JSON and an empty body get `400`; none reaches the SDK, and a valid request in the same session right after each succeeds. 17th connection is closed at accept without being read; a freed slot works. | 7 tests pass |
+| F3 | `stop` | The real owner pairs a simulated account and is connected. HTTP step first (2 sessions with a held call each): the calls are cancelled, the HTTP step takes 1 ms, then the owner stops in about 0.1 s, the quiet-stop check passes, the marker is clean and no goroutine of the router or the SDK server transport is left (5 rounds). The owner's stop with the HTTP server and its sessions still running also passes. A handler that ignores cancellation: the HTTP step returns at its 5 s wait (clean = false), the owner still stops in 0.1 s with a pass and a clean marker, and the late handler ends when released. | 3 tests pass (7.7 s) |
+| F4 | `relay` | A relay of newline-delimited JSON-RPC to `StreamableClientTransport` (`MaxRetries: -1`, `DisableStandaloneSSE`, no proxy, loopback peer check on the connected address, token on every request, redirects refused) passes `initialize`, `tools/list` and `tools/call` unchanged (result equal to the SDK client's direct result) and sends `DELETE` on stdin EOF (the session closes, the relay returns nil). A redirect is refused and its target is never hit. A `localhost` that connects to `192.0.2.7` is refused before a single byte is sent. A real SDK client over the relay (stdio side) connects, lists, calls and closes. Wrong token, unreachable daemon and a daemon stopped mid-call give a reason, an empty or protocol-only stdout and no token in the reason. | 8 tests pass |
+| F5 | `latch` | 35 authenticated inputs on an initialized session, 5 before `notifications/initialized`, 7 bad `initialize` requests: none fires the SDK error latch (a valid lifecycle and the unknown methods, bad parameters, bad ids, duplicate `notifications/initialized`, unknown cancels, stray responses, deep nesting, a mismatching `Mcp-Method` header, six concurrent requests, double `DELETE`). 20 router-refused or unauthenticated requests (no, wrong and `Basic` token, foreign `Host`, `Origin`, bad method, headers, body, session) reach the SDK 0 times and never fire it. Positive control: without the guard, a duplicate `notifications/initialized` sent to the SDK transport fires it, so the probe can see a firing. | 5 tests pass |
+
+| Command | Exit | Result |
+| --- | --- | --- |
+| `go vet` of the five packages and the harness | 0 | |
+| `go test -count=1` of the five packages | 0 | all `ok` (router 1.6 s, admission 0.7 s, stop 7.7 s, relay 1.1 s, latch 13.0 s) |
+| `go test -count=20` router, `-count=20` admission, `-count=10` relay, `-count=5` stop, `-count=2` latch | 0 each | pass |
+| WSL2 (Ubuntu, Linux 5.15 microsoft-nbd-WSL2, amd64, go1.27.4): `go vet` of the packages, then `go test -count=1 -p 1` of the five packages | 0 and 0 | all `ok`. Recorded as **WSL2, not native Linux**. |
+
+### Findings that change the design
+
+1. **`http.Server.Shutdown` can use the whole 5 s HTTP wait.** It treats a connection that never sent a request
+   (state `New`) as active until 5 s have passed, and the SDK client sometimes holds one. In F2 an ordinary cleanup
+   took 5.04 s in 2 of 3 runs. The stop step must close the listener, close every session, wait for the handlers
+   (at most 5 s), then call `Close`; it must not rely on `Shutdown` alone. T020 and the plan say so now. The F3
+   numbers above use that order.
+2. **A body far over the cap is not read to the end.** The router reads at most 512 KiB + 1 byte and answers `413`;
+   a client that keeps uploading may see a reset of its connection instead of the status (64 MiB: reset; 1 MiB and
+   8 MiB: `413`). Nothing reaches the SDK either way. The endpoint contract says so now.
+3. **The 16-request in-flight limit is reached only by held calls plus other transient requests.** The guard allows one
+   tool call per session, so at most 8 requests stay in flight for long (8 sessions); the others finish at once.
+   The limit still protects against a burst. The probe lowered it to 8 to reach it deterministically. T014 uses the
+   production value with the stalled-reader case and does the same lowering only for the deterministic case.
+4. **A bad `initialize` still creates a session.** With parameters that are an array, a numeric `protocolVersion`, an
+   unsupported or 2026-07-28 version, or no `clientInfo`, the SDK answers `200` with a session ID and the session
+   stays open until the 10 minute idle close. A token holder can use up the 8 slots with them. A missing `params`
+   or `initialize` as a notification is refused with `400`. Accepted as the token-holder residual risk of
+   [research R7](research.md#r7-residual-risks-to-record): the idle close reclaims the slots.
+5. **The relay needs three rules the plan did not state.** (a) Both response bounds: the body cap stops an
+   over-size JSON reply but, for an SSE reply, ends in a synthetic error response rather than ending the relay;
+   `MaxEventSize` (8 MiB + 64 KiB) alone stops an SSE reply but not a JSON reply; with both, the relay ends with a
+   reason in every case and nothing over the bound reaches stdout. (b) The SDK client answers a request whose stream
+   ended without a reply (daemon stopped, stream cut) with a locally made error response; the relay must pass it on
+   and then end with exit 1, otherwise it only ends at the next request or at stdin EOF. The daemon's own errors
+   are wire errors, so the two are told apart by type, not by code or text. (c) A stdio client that opens with
+   `server/discover` ends the relay unless the relay answers that one method itself with `-32601` and does not send
+   it on; with that, the SDK client falls back to `initialize` and the whole conversation works. T005's "must not
+   end on it" is met this way; T026 implements it.
+6. **No authenticated input fired the SDK error latch** in 47 probed inputs, because the guard turns every duplicate,
+   out-of-order or malformed message into its own answer before the SDK sees it. This is evidence, not proof: the
+   list is not exhaustive. [Research R7](research.md#r7-residual-risks-to-record) records it; the owner decides at
+   the design review (T008).
+
+### Limits
+
+- The probes are scratch code. The production body check (`validateFrame`: duplicate keys, nesting, ID rules), the
+  stdio framing of the relay (`framedTransport`) and the production size preflight are unexported and are not
+  exercised here; F1's wrapper copies only the size rule. T013, T018 and T023 test them.
+- Timeouts (5 s headers, 15 s body, 60 s keep-alive, 2 min 30 s write, 10 min idle, 2 min 45 s proxy request),
+  431 on large headers and the stalled-reader case are not probed here; T014 and T023 cover them with a fake clock.
+- F3 uses a synthetic held tool, not a store read, and no send. The owner and the simulator are the real ones.
+- Linux and macOS: see T007.
+
+## T007 Native Runs
+
+Windows 10 (windows/amd64) is native and passed (above). **Linux and macOS native runs are not done.** They need a
+temporary CI job on the branch (the plan's `ci.yml` sweep skips `testdata`), which needs the owner's approval and a
+push. WSL2 passed and is not native evidence. Until the owner approves the job and it runs on `ubuntu-latest` and
+`macos-latest`, `**Status**` stays `Draft`; the owner can instead accept the gap in writing at the design review.

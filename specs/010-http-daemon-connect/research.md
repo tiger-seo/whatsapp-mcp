@@ -163,7 +163,14 @@ bounded and reads do not need it, but the bind must still precede the connect; t
   This feature does not change that behaviour; the backlog item's review trigger ("before the first release that
   offers sending") still applies, and this plan adds `serve` to its scope.
 - **SDK internal error latch**: as in `stdio`, an SDK internal error stops the process (exit 1). Only authenticated
-  traffic reaches the SDK; feasibility item F5 lists which client inputs can trigger it.
+  traffic reaches the SDK. Feasibility F5 (2026-12-17, Windows and WSL2) found none of 47 authenticated inputs that
+  fires it, because the guard answers every duplicate, out-of-order or malformed message itself; the list is not
+  exhaustive, and without the guard a duplicate `notifications/initialized` does fire it. The owner decides at the
+  design review whether this evidence is enough.
+- **Bad `initialize` requests keep a session slot**: an `initialize` with array parameters, a numeric or unsupported
+  `protocolVersion` or no `clientInfo` is answered `200` with a session that stays open until the 10 minute idle
+  close, so a token holder can occupy the 8 slots. Accepted as part of token-holder powers; the idle close
+  reclaims them.
 
 ## R8. Replies that cannot be delivered
 
