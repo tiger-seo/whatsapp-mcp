@@ -390,3 +390,83 @@ func TestSDKClientOverTheRelay(t *testing.T) {
 		t.Error("SDK error latch fired")
 	}
 }
+
+// While a call runs, the relay keeps reading stdin: a cancellation reaches the daemon, a second call gets busy,
+// a ping is answered, and stdin EOF sends DELETE without waiting for the call.
+func heldRelay(t *testing.T, lim h.Limits) (*h.Daemon, *pipeSession) {
+	t.Helper()
+	d := h.Start(t, lim)
+	s := start(t, opts(d))
+	s.send(h.Initialize("2025-11-25"))
+	_ = s.recv()
+	s.send(initialized)
+	d.Reader.Hold.Store(true)
+	s.send(h.ToolCall(5))
+	<-d.Reader.Started
+	return d, s
+}
+
+func TestCancellationDuringAHeldCallReachesTheDaemon(t *testing.T) {
+	d, s := heldRelay(t, h.ProductionLimits())
+	s.send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":5}}`)
+	h.Await(t, "the handler to be cancelled", func() bool { return d.Reader.Cancelled.Load() == 1 })
+	_ = s.finish()
+}
+
+func TestSecondCallAndPingDuringAHeldCall(t *testing.T) {
+	d, s := heldRelay(t, h.ProductionLimits())
+	s.send(h.ToolCall(6))
+	busy := s.recv()
+	s.send(`{"jsonrpc":"2.0","id":7,"method":"ping"}`)
+	ping := s.recv()
+	t.Logf("second call: %.160s", busy)
+	t.Logf("ping: %s", ping)
+	if !strings.Contains(busy, `"id":6`) || !strings.Contains(busy, `busy`) || !strings.Contains(ping, `"id":7`) || strings.Contains(ping, `"error"`) {
+		t.Errorf("replies %q %q", busy, ping)
+	}
+	if d.Reader.Calls.Load() != 1 {
+		t.Errorf("handlers started = %d", d.Reader.Calls.Load())
+	}
+	d.Reader.Release <- struct{}{}
+	_ = s.recv()
+	_ = s.finish()
+}
+
+func TestEOFDuringAHeldCallDeletesPromptly(t *testing.T) {
+	d, s := heldRelay(t, h.ProductionLimits())
+	begin := time.Now()
+	_ = s.in.Close()
+	select {
+	case err := <-s.done:
+		t.Logf("relay ended with %v after %s", err, time.Since(begin).Round(time.Millisecond))
+	case <-time.After(5 * time.Second):
+		t.Fatal("the relay did not end on stdin EOF during a call")
+	}
+	h.Await(t, "DELETE", func() bool { return d.SessionCount() == 0 })
+	h.Await(t, "the handler to be cancelled", func() bool { return d.Reader.Cancelled.Load() == 1 })
+}
+
+// A 503 from the daemon's in-flight limit is a retryable answer for that request; the relay keeps going.
+func TestTransient503IsARetryableErrorNotTheEndOfTheRelay(t *testing.T) {
+	lim := h.ProductionLimits()
+	lim.InFlight = 1
+	d, s := heldRelay(t, lim)
+	s.send(`{"jsonrpc":"2.0","id":8,"method":"tools/list"}`)
+	reply := s.recv()
+	t.Logf("request over the in-flight limit: %s", reply)
+	if !strings.Contains(reply, `"id":8`) || !strings.Contains(reply, `-32001`) {
+		t.Errorf("reply %q", reply)
+	}
+	d.Reader.Release <- struct{}{}
+	_ = s.recv()
+	s.send(`{"jsonrpc":"2.0","id":9,"method":"tools/list"}`)
+	if r := s.recv(); !strings.Contains(r, `"get_chat"`) {
+		t.Errorf("request after the call ended: %q", r)
+	}
+	select {
+	case err := <-s.done:
+		t.Errorf("the relay ended: %v", err)
+	default:
+	}
+	_ = s.finish()
+}

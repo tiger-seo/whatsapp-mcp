@@ -95,7 +95,7 @@ the token from `serve` at startup: mixes the secret into logs.
 **Decision**: Fixed values, for owner review in the plan's [budget table](plan.md#resource-budgets): 16 open
 connections, 16 KiB of request headers, 5 s to read headers, 15 s to read a body, 64 KiB / 512 KiB bodies (as
 `stdio` frames), 8 MiB per response message (the stdio output bound, checked before encoding), a write timeout of
-2 min 30 s (the send deadline of 2 min 15 s plus margin), 60 s keep-alive idle, 8 open sessions, 10 min session
+2 min 45 s (the 15 s body read, the send deadline of 2 min 15 s and 15 s margin: Go's write timeout starts when the request headers have been read), 60 s keep-alive idle, 8 open sessions, 10 min session
 idle, 16 requests in flight across all sessions. Unauthenticated and otherwise refused requests are counted per
 reason and reported at most once per minute.
 
@@ -114,10 +114,25 @@ M10. A per-request timeout shorter than the send deadline: cuts legitimate sends
 `framedTransport` (same 64 KiB / 512 KiB input and 8 MiB output bounds and validation as embedded `stdio`); the
 daemon side is `sdk.StreamableClientTransport` with `MaxRetries: -1` (no retries), `DisableStandaloneSSE: true`, an
 `http.Client` whose transport has no proxy, dials only loopback (checks the connected peer address), sets
-`Authorization` on every request, caps each response body at 8 MiB + 64 KiB, and whose `CheckRedirect` refuses every
-redirect. Messages are copied unchanged in both directions; the daemon's session ID is captured by the SDK client
-connection from the `initialize` response. On stdin EOF the relay closes the client connection, which sends
-`DELETE`. Any HTTP failure ends the relay with a stderr reason and exit 1; there is no fallback and no reconnect.
+`Authorization` on every request, caps each response body at 8 MiB + 64 KiB and each SSE event at the same size
+(`MaxEventSize`), and whose `CheckRedirect` refuses every redirect. Messages are copied unchanged in both directions,
+with these exceptions found by feasibility F4 and the design review of 2026-12-17:
+
+- Each request is written on its own goroutine (at most eight), notifications in order on the reading goroutine. The
+  SDK client's `Write` blocks until the reply headers arrive, which for a tool call is the reply, so a relay that
+  wrote one message at a time would hold back a `notifications/cancelled`, a `ping`, a second call (which should get
+  `busy`) and a stdin EOF until the call ended.
+- A `503` is a retryable error for that request (`-32001`), not the end of the relay; the SDK treats it as transient.
+- `server/discover` is answered by the relay with `-32601` (`request failed`, as embedded `stdio`) and not sent, so
+  a client that opens with it falls back to `initialize`.
+- A response whose error is not a wire error is the SDK client's local answer to a request that ended without a reply
+  (daemon stopped, stream cut); the relay passes it on and ends with exit 1.
+- Both response bounds are set: the body cap stops an over-size JSON reply, `MaxEventSize` an over-size SSE reply.
+
+The daemon's session ID is captured by the SDK client connection from the `initialize` response. On stdin EOF,
+SIGINT, SIGTERM or Ctrl+Break the relay closes the client connection (5 s bound), which sends `DELETE`, and exits 0;
+without it a killed relay would hold one of the 8 session slots for the 10 minute idle time. Any other HTTP failure
+ends the relay with a stderr reason and exit 1; there is no fallback and no reconnect.
 
 **Rationale**: The client and the daemon negotiate `initialize` directly, so the proxy adds no protocol state and
 tools behave exactly as over HTTP. The SDK client transport handles SSE parsing and session headers; without an SDK
@@ -162,15 +177,29 @@ bounded and reads do not need it, but the bind must still precede the connect; t
   `internal/mcp/diagnostics.go` `failLocked`). With several sessions this stops the daemon for all clients.
   This feature does not change that behaviour; the backlog item's review trigger ("before the first release that
   offers sending") still applies, and this plan adds `serve` to its scope.
-- **SDK internal error latch**: as in `stdio`, an SDK internal error stops the process (exit 1). Only authenticated
-  traffic reaches the SDK. Feasibility F5 (2026-12-17, Windows and WSL2) found none of 47 authenticated inputs that
-  fires it, because the guard answers every duplicate, out-of-order or malformed message itself; the list is not
-  exhaustive, and without the guard a duplicate `notifications/initialized` does fire it. The owner decides at the
-  design review whether this evidence is enough.
-- **Bad `initialize` requests keep a session slot**: an `initialize` with array parameters, a numeric or unsupported
-  `protocolVersion` or no `clientInfo` is answered `200` with a session that stays open until the 10 minute idle
-  close, so a token holder can occupy the 8 slots. Accepted as part of token-holder powers; the idle close
-  reclaims them.
+- **SDK internal error latch**: as in `stdio`, an SDK internal error stops the process (exit 1), and over HTTP it ends
+  every session. Only authenticated traffic reaches the SDK. Feasibility F5 (2026-12-17) found: none of 47 single
+  authenticated inputs fires it, because the guard answers every duplicate, out-of-order or malformed message
+  itself; but a sequence does. An `initialize` that the guard rejects itself (no `clientInfo`, array `params`, a
+  numeric `protocolVersion`) still gets a session ID from the SDK transport, and the next `tools/list` or
+  `tools/call` in that session reaches the SDK before any `initialize` and logs "method invalid during
+  initialization" at error level (found by the design review; the same path exists over `stdio`). **Design rule
+  (T037)**: the guard refuses every request other than `initialize` and `ping` until an `initialize` has succeeded,
+  with its own invalid-request error. F5 covers sequences (failed `initialize` variants x follow-up methods); T037
+  turns the fired rows into answered rows, tested over `stdio` and HTTP. The list of inputs is still not exhaustive,
+  and without the guard a duplicate `notifications/initialized` fires the latch.
+- **Bad `initialize` requests keep a session slot**: an `initialize` with array parameters, a numeric `protocolVersion`
+  or no `clientInfo` is answered `200` with a session that stays open until the 10 minute idle close, so a token
+  holder can occupy the 8 slots. Accepted as part of token-holder powers; the idle close reclaims them.
+- **Diagnostics records**: HTTP session open and close lines are ordinary (droppable) records, not mandatory ones, so
+  a session-churn loop cannot fill the 16-record mandatory queue. Guard denials and tool error results are
+  mandatory records today; see the diagnostics flood bullet above and the owner decision recorded in
+  [verification.md](verification.md#open-owner-decisions).
+- **Port 8000 is also FastMCP's default**: another local MCP server on 8000 while `serve` is down would receive the
+  token from `stdio --connect` (the squatting risk above); the operator guide says so.
+- **Clients not tried**: whether n8n's MCP client sends `DELETE` on close (an unclosed session holds a slot for 10
+  minutes), its request timeout (a send longer than it is cancelled or its reply lost, R8), and whether Electron-based
+  clients send `Origin` (refused with `403`) are not verified; they need a real client and are listed for the owner.
 
 ## R8. Replies that cannot be delivered
 
@@ -188,8 +217,8 @@ cancels by closing the POST, so an ordinary cancellation ended the session. Over
 the pipe and the session continues.
 
 **Consequences**: A discarded reply is never redelivered, including a send result: the client cannot tell from the
-session whether the message went. A reader that stalls past the write timeout loses its connection and keeps its
-session. The SDK's error values are in an internal package, so the wrapper cannot single out the undelivered case;
+session whether the message went. A reader whose receive buffer fills blocks the reply write; the guard ends that session at the tool deadline, and the
+slot is freed when the write returns (at the write timeout, or at stop). The SDK's error values are in an internal package, so the wrapper cannot single out the undelivered case;
 the other known causes are a session that is already closing.
 
 **Alternatives considered**: Changing `guardedConnection` to tolerate write errors: weakens `stdio`, where a failed

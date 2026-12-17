@@ -20,16 +20,19 @@ SDK, a tool, the store or the account.
 | 3 | Exactly one `Authorization` header, scheme `Bearer` (case-insensitive), value equal to the token (constant time) | `401`, `WWW-Authenticate: Bearer`, plain text `unauthorized`. |
 | 4 | Path is `/mcp` | `404`, plain text `not found`. |
 | 5 | Method `POST` or `DELETE` | `405`, `Allow: POST, DELETE` (this includes `GET`: no standalone event stream is offered). |
-| 6 | `POST`: `Content-Type: application/json`; `Accept` includes `application/json` and `text/event-stream`; no `Last-Event-ID`; `MCP-Protocol-Version`, if present, is `2024-11-05`, `2025-03-26`, `2025-06-18` or `2025-11-25` | `415` or `400`. |
+| 6 | `POST`: `Content-Type: application/json` (parameters such as `charset=utf-8` allowed); `Accept` includes `application/json` and `text/event-stream`; no `Last-Event-ID`; `MCP-Protocol-Version`, if present, is `2024-11-05`, `2025-03-26`, `2025-06-18` or `2025-11-25` | `415` or `400`. |
 | 7 | `POST` body: one JSON-RPC message (no batch), valid under the stdio frame rules, at most 64 KiB, or 512 KiB for `tools/call` of `send_message`, `send_file` or `send_audio_message`; read within 15 s | `413` (size) or `400` (shape). A body far over the cap is not read to the end, so a client that keeps uploading may see its connection reset instead of the `413`. |
 | 8 | Session: without `Mcp-Session-Id` only `initialize` is accepted and creates a session if fewer than 8 are open; with it, the ID must name an open session and the message must not be `initialize` | `400` (no ID, not `initialize`; or `initialize` with an ID), `503` with `Retry-After: 5` (no session slot), `404` (unknown or closed ID). |
 | 9 | Fewer than 16 requests in flight across all sessions | `503`, `Retry-After: 1`. |
 
-Refusal bodies are fixed short texts; they never echo a header, the path, the body or the token.
+Refusal bodies are fixed short texts; they never echo a header, the path, the body or the token. A refusal before
+authentication (checks 2 and 3) also sets `Connection: close`.
 
 The router reads and checks the body (check 7) before the session and in-flight checks (8 and 9). The 16-connection
 limit bounds that memory, at most 16 × 512 KiB. A request in a session that has not finished `initialize` passes to
-the session's guard, which answers it as over `stdio`.
+the session's guard, which answers it as over `stdio`: any request other than `initialize` and `ping` before a
+successful `initialize` gets the guard's invalid-request error, so a failed `initialize` cannot lead to an SDK
+error that stops the process.
 
 ## Accepted requests
 
@@ -52,7 +55,7 @@ the session's guard, which answers it as over `stdio`.
 | --- | --- |
 | Header read | 16 KiB, 5 s |
 | Body read | 15 s |
-| Response write | 2 min 30 s per request |
+| Response write | 2 min 45 s per request |
 | Response message | 8 MiB (over: the session is closed) |
 | Keep-alive idle | 60 s |
 | Session idle | 10 min without a request |

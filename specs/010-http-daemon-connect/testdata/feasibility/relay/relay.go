@@ -24,6 +24,7 @@ var (
 	ErrRedirect    = errors.New("the daemon answered with a redirect")
 	ErrNotLoopback = errors.New("the peer is not a loopback address")
 	ErrTerminated  = errors.New("a request ended without a reply from the daemon")
+	ErrBusy        = errors.New("the daemon is busy")
 	ErrTooLarge    = errors.New("the daemon's response is over the size limit")
 )
 
@@ -57,6 +58,10 @@ func (g guardedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := g.base.RoundTrip(r)
 	if err != nil {
 		return nil, err
+	}
+	if resp.StatusCode == http.StatusServiceUnavailable {
+		_ = resp.Body.Close()
+		return nil, ErrBusy
 	}
 	if g.cap {
 		resp.Body = &capped{rc: resp.Body, left: MaxResponse}
@@ -160,6 +165,36 @@ func Run(ctx context.Context, in io.Reader, out io.Writer, o Options) error {
 		}
 	}()
 	stdin := make(chan error, 1)
+	// A request blocks in Write until the daemon's reply headers arrive, which for a tool call is the reply itself.
+	// So every request is written on its own goroutine, at most eight at once, and notifications are written in
+	// order on the reading goroutine: a cancellation or a ping must not wait for a running call.
+	slots := make(chan struct{}, 8)
+	var writes sync.WaitGroup
+	reply := func(req *jsonrpc.Request, code int64, msg string) bool {
+		return emit(&jsonrpc.Response{ID: req.ID, Error: &jsonrpc.Error{Code: code, Message: msg}}) == nil
+	}
+	write := func(m jsonrpc.Message) {
+		err := conn.Write(ctx, m)
+		if err == nil {
+			return
+		}
+		req, isReq := m.(*jsonrpc.Request)
+		if isReq && req.ID.IsValid() {
+			if errors.Is(err, ErrBusy) {
+				if !reply(req, -32001, "daemon busy; retry") {
+					stdin <- errors.New("stdout closed")
+				}
+				return
+			}
+			if o.ContinueOnWriteError && reply(req, jsonrpc.CodeMethodNotFound, "request failed") {
+				return
+			}
+		}
+		select {
+		case stdin <- fmt.Errorf("daemon: %w", err):
+		default:
+		}
+	}
 	go func() {
 		sc := bufio.NewScanner(in)
 		sc.Buffer(make([]byte, 64<<10), 512<<10+1)
@@ -169,24 +204,20 @@ func Run(ctx context.Context, in io.Reader, out io.Writer, o Options) error {
 				stdin <- fmt.Errorf("frame: %w", err)
 				return
 			}
-			if req, ok := m.(*jsonrpc.Request); ok && o.LocalDiscover && req.Method == "server/discover" && req.ID.IsValid() {
-				if emit(&jsonrpc.Response{ID: req.ID, Error: &jsonrpc.Error{Code: jsonrpc.CodeMethodNotFound, Message: "method not found"}}) != nil {
+			req, isReq := m.(*jsonrpc.Request)
+			if isReq && o.LocalDiscover && req.Method == "server/discover" && req.ID.IsValid() {
+				if !reply(req, jsonrpc.CodeMethodNotFound, "request failed") {
 					stdin <- errors.New("stdout closed")
 					return
 				}
 				continue
 			}
-			if err := conn.Write(ctx, m); err != nil {
-				req, isReq := m.(*jsonrpc.Request)
-				if o.ContinueOnWriteError && isReq && req.ID.IsValid() {
-					resp := &jsonrpc.Response{ID: req.ID, Error: &jsonrpc.Error{Code: -32601, Message: "method not available"}}
-					if emit(resp) == nil {
-						continue
-					}
-				}
-				stdin <- fmt.Errorf("daemon: %w", err)
-				return
+			if isReq && req.ID.IsValid() {
+				slots <- struct{}{}
+				writes.Go(func() { defer func() { <-slots }(); write(m) })
+				continue
 			}
+			write(m)
 		}
 		stdin <- sc.Err()
 	}()

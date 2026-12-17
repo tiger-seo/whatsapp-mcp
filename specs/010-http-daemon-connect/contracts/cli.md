@@ -32,12 +32,15 @@ whatsapp-mcp stdio --connect http://127.0.0.1:8000/mcp [--data-dir <dir>]
   else: exit 2, stdout empty.
 - Reads the token from `<data dir>/http-token` (same checks as `serve`; absent: exit 1, "no token: start `serve`
   first"). Never takes the lock, opens the store or creates the data directory.
-- Relays MCP messages between stdin/stdout and the daemon, unchanged. stdout carries protocol messages only;
-  diagnostics go to stderr. Input frames: 64 KiB, 512 KiB for a send call; output frames 8 MiB.
+- Relays MCP messages between stdin/stdout and the daemon, unchanged, except: `server/discover` is answered by the
+  relay with `-32601` (message `request failed`) and not sent; a `503` from the daemon becomes a `-32001` retryable
+  error for that request. Requests are written concurrently, so a cancellation, a `ping` or a second call is not
+  held back by a running call. stdout carries protocol messages only; diagnostics go to stderr. Input frames: 64 KiB,
+  512 KiB for a send call; output frames 8 MiB.
 - Settings that only apply to an embedded session (send, download, ffmpeg, retention), when set by flag or
   environment, are named on stderr in one line as not applied; the daemon's own settings decide. Values in
   `config.toml` are the daemon's policy and are not reported.
-- stdin EOF: ends the daemon session (`DELETE`), exit 0. Daemon unreachable, token refused, session lost, redirect,
+- stdin EOF, SIGINT, SIGTERM or Ctrl+Break: ends the daemon session (`DELETE`, bounded to 5 s), exit 0. Daemon unreachable, token refused, session lost, redirect,
   over-size response or a non-loopback peer: stderr reason, exit 1. No fallback to an embedded session, no retry.
 
 ## `whatsapp-mcp stdio` (embedded, unchanged otherwise)

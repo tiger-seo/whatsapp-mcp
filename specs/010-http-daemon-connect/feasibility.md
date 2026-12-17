@@ -190,7 +190,7 @@ the probe). The other limits of the first run still apply.
 
 ## Probes F2 to F5: Passed on Windows and WSL2
 
-Source `88d3879` (the probes are committed there; the shared harness is `testdata/feasibility/harness`, a scratch copy
+Source `88d3879` for the first run; the relay and latch probes were extended after the design review (see the findings below and the rerun) (the probes are committed there; the shared harness is `testdata/feasibility/harness`, a scratch copy
 of the F1 router with the endpoint contract's checks, the 16-connection accept limit and a bounded `Stop`).
 2026-12-17, go1.27.4, `CGO_ENABLED=0`, every exit code read from the command itself.
 
@@ -237,17 +237,35 @@ of the F1 router with the endpoint contract's checks, the 16-connection accept l
    `server/discover` ends the relay unless the relay answers that one method itself with `-32601` and does not send
    it on; with that, the SDK client falls back to `initialize` and the whole conversation works. T005's "must not
    end on it" is met this way; T026 implements it.
-6. **No authenticated input fired the SDK error latch** in 47 probed inputs, because the guard turns every duplicate,
-   out-of-order or malformed message into its own answer before the SDK sees it. This is evidence, not proof: the
-   list is not exhaustive. [Research R7](research.md#r7-residual-risks-to-record) records it; the owner decides at
-   the design review (T008).
+6. **A sequence fires the SDK error latch; single inputs do not** (design review round 1, 2026-12-17). None of 47
+   single authenticated inputs fires it, because the guard answers every duplicate, out-of-order or malformed message
+   itself. But an `initialize` that the guard rejects itself (no `clientInfo`, array `params`, numeric
+   `protocolVersion`) still gets a session ID from the SDK transport, and the next `tools/list` or `tools/call` in
+   that session reaches the SDK before any `initialize` and fires the latch ("method invalid during
+   initialization"): `TestInitializeVariantsThenRequests` shows 6 of the 20 failed-initialize rows fire it, and
+   none of the valid-initialize rows; `ping` and notifications do not; an unsupported `protocolVersion` does not.
+   That ends every session and stops `serve`. The same path exists over `stdio`. The design now has a guard rule
+   (T037: refuse every request other than `initialize` and `ping` until an `initialize` succeeded); the probe cannot
+   show the fix because the guard is production code, so T037's tests do. The F5 probe stays as the evidence of the
+   defect.
+7. **The relay must read stdin while a call runs** (design review round 1). The SDK client's `Write` blocks until the
+   reply headers arrive, which for a tool call is the reply. A relay that wrote one message at a time held back a
+   `notifications/cancelled`, a `ping`, a second call and stdin EOF until the call ended. The probe relay now writes
+   each request on its own goroutine (at most eight) and notifications in order; four new tests show a cancellation
+   reaching the daemon during a held call, a second call getting `busy`, a `ping` answered, stdin EOF during a call
+   sending `DELETE` in about 1 ms, and a `503` from the in-flight limit coming back as a `-32001` error without ending
+   the relay (the SDK wraps the transport's error with `%w`, so `errors.Is` finds it).
+8. **Stalled reader**: not probed as written. On Windows a 2.6 MB reply to a 4 KiB receive buffer never blocked the
+   write (design review). The plan's expected outcome is restated (the guard ends that session at the tool deadline;
+   the slot is freed when the write returns) and T014 records the result per platform.
 
 ### Limits
 
 - The probes are scratch code. The production body check (`validateFrame`: duplicate keys, nesting, ID rules), the
   stdio framing of the relay (`framedTransport`) and the production size preflight are unexported and are not
   exercised here; F1's wrapper copies only the size rule. T013, T018 and T023 test them.
-- Timeouts (5 s headers, 15 s body, 60 s keep-alive, 2 min 30 s write, 10 min idle, 2 min 45 s proxy request),
+- Timeouts (5 s headers, 15 s body, 60 s keep-alive, 2 min 45 s write, 10 min idle, 3 min proxy request; the write
+  timeout and the proxy request timeout changed from 2 min 30 s and 2 min 45 s after the design review),
   431 on large headers and the stalled-reader case are not probed here; T014 and T023 cover them with a fake clock.
 - F3 uses a synthetic held tool, not a store read, and no send. The owner and the simulator are the real ones.
 - Linux and macOS: see T007.

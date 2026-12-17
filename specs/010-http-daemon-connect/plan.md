@@ -84,10 +84,11 @@ cmd/whatsapp-mcp/   # serve wiring and order, shared tool wiring with stdio, tok
 internal/config/    # listen and connect settings, validation, help text of the download setting
 internal/mcp/       # HTTP session router (http.go), HTTP limits and refusal summary, proxy relay (proxy.go)
 internal/token/     # token format, generation, private load, no-replace create, replacement
+internal/private/   # a general no-replace publish and replace-over for a file in the data directory (T036)
 OPERATIONS.md       # serve, token, --connect, loopback-only, residual risks, lock_held guidance
 ```
 
-**Structure Decision**: The router lives in `internal/mcp` because it must use the guard and framing types there; it
+**Structure Decision**: The guard refuses every request before a successful `initialize` (T037); the router lives in `internal/mcp` because it must use the guard and framing types there; it
 never receives the owner or a writable store. Token handling is its own small package so that `serve`, `token` and
 the proxy share one parser without importing `internal/mcp` into the command for token work. The proxy path in
 `runStdio` returns before `runShell` opens the lock or the store.
@@ -95,9 +96,12 @@ the proxy share one parser without importing `internal/mcp` into the command for
 ## Request and Lifecycle
 
 1. **Startup (`serve`)**: settings (refuse a non-loopback `listen`, refuse `connect`) → lock → store → token (load,
-   or create when absent; refuse an unsafe or invalid file with its remedy) → bind the listener → `prepareSending` →
-   owner attach → shared tool server → HTTP serve. Any failure before the owner attach ends without a connection
-   attempt (FR-002).
+   or create when absent; refuse an unsafe or invalid file with its remedy) → bind the listener → run-marker check
+   and startup reconciliation → `prepareSending` → owner attach → shared tool server → HTTP serve. The token and the
+   bind come before the run-marker check and the reconciliation (which can take up to 10 minutes on a large store),
+   so "address in use" and an unsafe token file are reported within 5 s: `runShell` gets a start hook for `serve`
+   that runs after the store opens and before `RunGuard`. Any failure before the owner attach ends without a
+   connection attempt (FR-002).
 2. **Request**: the ordered checks in [research R2](research.md#r2-what-the-router-itself-checks-and-in-what-order)
    and [the endpoint contract](contracts/http-endpoint.md). A new session is created only by an `initialize` POST
    and gets its own guard through `Server.Connect`. A refused request reaches neither the SDK nor any tool. A client
@@ -116,8 +120,13 @@ the proxy share one parser without importing `internal/mcp` into the command for
    terminal ingest failure, tool store failure, diagnostics failure or SDK internal error stops `serve` the same
    way, with exit 1 (closes `docs/backlog/005-device-fault-command-wait.md` for `serve`).
 5. **Proxy (`stdio --connect`)**: settings → URL check → token read (private, capped) → relay. No lock, store, owner
-   or data directory creation. On stdin EOF: close the HTTP connection (sends `DELETE`), exit 0. On any HTTP or
-   frame failure: stderr reason, exit 1.
+   or data directory creation. The relay keeps reading stdin while a call runs (feasibility F4): every request is
+   written on its own goroutine (at most eight), notifications are written in order, so a cancellation, a `ping` or
+   a second call reaches the daemon at once. `server/discover` is answered by the relay (`-32601`, message
+   `request failed`, as embedded `stdio` answers it) and never sent. A `503` is a retryable error for that request
+   (code `-32001`), not the end of the relay. On stdin EOF: close the HTTP connection (sends `DELETE`), exit 0.
+   On SIGINT, SIGTERM or Ctrl+Break: the same close within 5 s, exit 0. On any other HTTP or frame failure, or after
+   passing on the SDK client's local error for a request that ended without a reply: stderr reason, exit 1.
 
 ### Resource Budgets
 
@@ -125,16 +134,16 @@ Binary sizes. Design limits for owner review, not measurements. Boundary tests u
 
 | Resource | Limit and enforcement | Boundary evidence |
 | --- | --- | --- |
-| Connections | 16 open; a connection over the limit is closed at accept without reading. | 16 held + 17th closed; a valid call on a freed slot succeeds. |
+| Connections | 16 open; a connection over the limit is closed at accept without reading. A refusal before authentication (`403`, `401`) answers with `Connection: close`, so a process without the token cannot keep slots occupied through keep-alive. | 16 held + 17th closed; a valid call on a freed slot succeeds; 16 connections that only got `401`/`403` are closed by the server and the slots are free. |
 | Request headers | 16 KiB (`MaxHeaderBytes`; Go adds its fixed 4 KiB slack), 5 s to read them. | 16 KiB accepted, larger refused (431); slow-header connection closed at 5 s. |
 | Request body | 64 KiB; 512 KiB only for a `tools/call` of a send tool, as `stdio` frames. Read through a 512 KiB + 1 cap; 15 s to read. | Exact and +1 byte for both bounds; a 65 KiB non-send call refused (413) before the SDK; slow body closed at 15 s. |
-| Response | 8 MiB per message, checked before encoding (the stdio output preflight, in a wrapper between the session's guard and its SDK transport); write timeout 2 min 30 s. | A maximum-size reply delivered; an over-size reply closes only its session; a cancelled or dropped request leaves its session open; a send held for 2 min 14 s still replies; a reader that stalls is cut off at 2 min 30 s and keeps its session. |
+| Response | 8 MiB per message, checked before encoding (the stdio output preflight, in a wrapper between the session's guard and its SDK transport); write timeout 2 min 45 s. | A maximum-size reply delivered; an over-size reply closes only its session; a cancelled or dropped request leaves its session open; a send held for 2 min 14 s still replies; a reader whose receive buffer fills makes the reply write block: the guard ends that session at the tool deadline (10 s for reads, 2 min 15 s for a send) and the slot is freed when the write returns (at the write timeout, or at stop), without affecting another session. |
 | Keep-alive | 60 s idle per connection. | Idle connection closed at 60 s. |
 | Sessions | 8 open; 10 min without a request closes a session; the guard's per-session limits (one tool call, four active requests, 1,024 notifications) unchanged. At most 8 tool calls run at once across all sessions (one tool credit per session × 8 sessions). | 9th `initialize` gets 503 and no session; an idle session closes at 10 min and its ID answers 404; with 8 sessions each running a tool call, a further `tools/call` gets `busy` and succeeds once one ends. |
 | In flight | 16 POST/DELETE requests across all sessions. Held tool calls reach at most 8 (one per session); the rest are short requests, so the limit guards against bursts. | 17th gets 503 before the SDK; the next request after one ends succeeds. |
 | Process-wide policies | Existing: one send at a time and the send/lookup rate limits, the store's admission, the download cache's single slot. Shared by all sessions. | Two sessions' concurrent sends: one runs, the other `busy`; the rate limit counts both sessions. |
 | Refusal reporting | Per-reason counters for HTTP refusals (`host_origin`, `unauthenticated`, `not_found`, `method`, `body`, `session`, `capacity`); one summary line per reason at most once per 60 s; no client data in it. | 10,000 unauthenticated requests produce at most one summary line per minute and no diagnostics-queue failure. |
-| Proxy | Each response body capped at 8 MiB + 64 KiB; 5 s to connect; 2 min 45 s per request; no retries, no redirects, no proxy; stdio frame bounds as embedded `stdio`. | Over-size response, redirect, slow daemon, daemon stopped mid-call: stderr reason, exit 1, stdout protocol-only. |
+| Proxy | Each response body capped at 8 MiB + 64 KiB and each SSE event too (`MaxEventSize`): either bound alone leaves one reply type unbounded; 5 s to connect; 3 min per request; at most 8 requests written at once; no retries, no redirects, no proxy; stdio frame bounds as embedded `stdio`. | Over-size response (SSE and JSON), redirect, slow daemon, daemon stopped mid-call: stderr reason, exit 1, stdout protocol-only; a cancellation, a `ping` and a second call during a running call reach the daemon at once. |
 | Token file | Read at most 128 bytes; exact format only. | 129-byte file and malformed contents refused with the remedy, unchanged. |
 | Stop | HTTP step: at most 5 s (listener, sessions, handlers). Owner: 10 s from `BeginStop`, unchanged. Whole `serve` stop: 15 s (`serveShutdownTimeout`); past it, exit 1 and "shutdown timed out", cleanup not abandoned. | A stop with an idle daemon finishes in under 10 s with exit 0; a handler that ignores cancellation: the `http` step returns at 5 s, the owner still gets its full 10 s, exit 0 if both finish within 15 s. |
 

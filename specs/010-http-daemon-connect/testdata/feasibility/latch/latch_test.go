@@ -242,3 +242,44 @@ func TestPositiveControlWithoutTheGuard(t *testing.T) {
 		t.Fatal("the probe cannot see a firing: the control did not fire the latch")
 	}
 }
+
+// Sequences: an initialize that fails (the guard answers it itself, so the SDK never records it) followed by a
+// request in the session the router created. Found by the design review of 2026-12-17; the single-input probes
+// above missed it. The valid initialize rows are the control.
+func TestInitializeVariantsThenRequests(t *testing.T) {
+	variants := []struct{ name, body string }{
+		{"valid initialize", h.Initialize(v)},
+		{"no clientInfo", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{}}}`},
+		{"params an array", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":[]}`},
+		{"protocolVersion a number", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":7,"capabilities":{},"clientInfo":{"name":"p","version":"1"}}}`},
+		{"unsupported protocolVersion", h.Initialize("1999-01-01")},
+	}
+	followUps := []struct{ name, body string }{
+		{"tools/list", rpc("tools/list", "")},
+		{"tools/call", h.ToolCall(5)},
+		{"ping", rpc("ping", "")},
+		{"notifications/initialized", `{"jsonrpc":"2.0","method":"notifications/initialized"}`},
+		{"notifications/cancelled", `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}`},
+	}
+	var rows []string
+	for _, vr := range variants {
+		for _, fu := range followUps {
+			d := h.Start(t, h.ProductionLimits())
+			r := d.Raw(t, h.Req{Body: vr.body})
+			id := r.Header.Get(h.SessionH)
+			if id == "" {
+				rows = append(rows, fmt.Sprintf("%-28s then %-26s no session (%d)", vr.name, fu.name, r.Status))
+				continue
+			}
+			next := d.Raw(t, h.Req{Session: id, Version: v, Body: fu.body})
+			time.Sleep(200 * time.Millisecond)
+			fired := d.LatchFired()
+			other := d.Raw(t, h.Req{Body: h.Initialize(v)})
+			rows = append(rows, fmt.Sprintf("%-28s then %-26s next status %d, latch fired: %-5v, a new initialize then: %d", vr.name, fu.name, next.Status, fired, other.Status))
+			if vr.name == "valid initialize" && fired && fu.name != "notifications/initialized" {
+				t.Errorf("control fired: %s", fu.name)
+			}
+		}
+	}
+	t.Logf("failed initialize, then a request in the same session:\n%s", strings.Join(rows, "\n"))
+}

@@ -7,6 +7,7 @@ that was not run is "not verified".
 
 | Stage | Date | Commit | Verdict | Owner decision |
 | --- | --- | --- | --- | --- |
+| design | 2026-12-17 | 961c989 | BLOCK | |
 
 ## Feasibility
 
@@ -23,6 +24,19 @@ Probes F1-F5 and their results are in [feasibility.md](feasibility.md). Summary 
 F5 result for the owner's decision at the design review: none of 47 authenticated inputs fired the SDK error latch;
 without the guard a duplicate `notifications/initialized` does (positive control). See
 [research R7](research.md#r7-residual-risks-to-record).
+
+## Open owner decisions
+
+Raised by the design review of 2026-12-17 (round 1); none is decided yet.
+
+1. Native Linux and macOS runs: approve the temporary CI job (`.github/workflows` job on the feature branch, removed
+   afterwards, as in feature 009), or accept the gap in writing in `feasibility.md`.
+2. Diagnostics flood: a burst of guard denials or tool errors from authenticated clients can fill the 16-record
+   mandatory diagnostics queue and stop the daemon for every session (backlog 008). Accept this and say so in
+   FR-009 (done as a noted exception), or count repeated refusals instead of queuing one record each.
+3. Port squatting and port 8000 (FastMCP's default): accept, or ask for a mitigation.
+4. Not verified with real clients: whether n8n's MCP client sends `DELETE` on close and its request timeout (about 60
+   s?), and whether Electron-based clients send `Origin`.
 
 ## Not verified
 
