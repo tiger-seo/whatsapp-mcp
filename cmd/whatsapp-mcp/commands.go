@@ -510,40 +510,12 @@ func runStdio(cmd *command, args []string, s *streams) int {
 	local.diagnostics = mcp.NewDiagnostics(s.stderr, slog.LevelInfo)
 	s = &local
 	return runShell("stdio", cmd, args, s, func(ctx context.Context, lc *lifecycle, logger *slog.Logger, st *store.Store, s *streams, from *wa.LIDCursor) (*ownerHandle, bool) {
-		// The allowed directories are checked before the owner exists, so a refused one stops the command before any
-		// connection.
-		cfg := s.config
-		dirs, ok := prepareSending(lc, logger, cfg, s)
-		if !ok {
-			return nil, true
-		}
-		oh, failed := attachOwner("stdio", lc, logger, st, s, from)
-		if failed || ctx.Err() != nil {
+		tools, oh, failed := startTools("stdio", ctx, lc, logger, st, s, from)
+		if tools == nil {
 			return oh, failed
 		}
-		deviceWake := make(chan struct{}, 1)
-		unsubscribe := oh.owner.Subscribe(func(wa.Event) {
-			select {
-			case deviceWake <- struct{}{}:
-			default:
-			}
-		})
-		defer unsubscribe()
-		if oh.owner.Health().StorageFault {
-			return oh, true
-		}
-		server := mcp.NewServer(mcp.NewSDKErrorLatch(), s.diagnostics)
-		server.RegisterReadTools(stdioToolReader(st))
-		sender, err := newSendService(cfg, st, oh.owner, dirs)
-		if err != nil {
-			s.diagnostics.ReportHuman(mcp.HumanStartupFailure, 0)
-			return oh, true
-		}
-		server.RegisterSendTools(sender, sendClock)
-		downloads := openStdioDownloads(ctx, media.DownloadOptions{Enabled: cfg.MediaDownloadEnabled, RetentionDays: cfg.MediaRetentionDays, DataDir: cfg.DataDir,
-			Store: st, Port: wa.DownloadPortOf(oh.owner), Log: logger})
-		lc.addStop("downloads", func(context.Context) error { return downloads.Close() })
-		server.RegisterDownloadTool(downloads)
+		defer tools.release()
+		server := tools.server
 		session, err := server.ConnectStdio(ctx, s.stdin, s.stdout)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -569,7 +541,7 @@ func runStdio(cmd *command, args []string, s *streams) int {
 				return oh, true
 			case <-session.Stopped():
 				return oh, false
-			case <-deviceWake:
+			case <-tools.deviceWake:
 				if oh.owner.Health().StorageFault {
 					return oh, true
 				}
