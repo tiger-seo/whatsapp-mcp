@@ -288,6 +288,24 @@ func validateFrame(b []byte) error {
 	if len(b) > maxSendFrame || len(b) == 0 || b[len(b)-1] != '\n' {
 		return errFrame
 	}
+	method, params, err := validateMessage(b)
+	if err != nil {
+		return err
+	}
+	if len(b) > maxInputFrame && !callsSendTool(method, params) {
+		return errFrame
+	}
+	return nil
+}
+
+// callsSendTool reports the one kind of message that may be longer than maxInputFrame.
+func callsSendTool(method string, params json.RawMessage) bool {
+	return method == "tools/call" && isSendCall(params)
+}
+
+// validateMessage checks the shape of one input message, whatever its size, and returns its method and
+// parameters. Every transport applies it, so that they agree on what a valid input is.
+func validateMessage(b []byte) (string, json.RawMessage, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
 	depth, tokens := 0, 0
@@ -303,17 +321,17 @@ func validateFrame(b []byte) error {
 			break
 		}
 		if err != nil {
-			return errFrame
+			return "", nil, errFrame
 		}
 		tokens++
 		if tokens > 4096 {
-			return errFrame
+			return "", nil, errFrame
 		}
 		if len(stack) > 0 && stack[len(stack)-1].object && stack[len(stack)-1].key {
 			if s, ok := tok.(string); ok {
 				top := &stack[len(stack)-1]
 				if _, exists := top.names[s]; exists {
-					return errFrame
+					return "", nil, errFrame
 				}
 				top.names[s] = struct{}{}
 				top.key = false
@@ -328,7 +346,7 @@ func validateFrame(b []byte) error {
 			case '{', '[':
 				depth++
 				if depth > 16 {
-					return errFrame
+					return "", nil, errFrame
 				}
 				stack = append(stack, container{object: d == '{', key: d == '{', names: make(map[string]struct{})})
 			case '}', ']':
@@ -339,32 +357,29 @@ func validateFrame(b []byte) error {
 	}
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(b, &obj) != nil || obj == nil {
-		return errFrame
+		return "", nil, errFrame
 	}
 	for key := range obj {
 		for _, reserved := range []string{"jsonrpc", "method", "id", "params", "result", "error"} {
 			if key != reserved && strings.EqualFold(key, reserved) {
-				return errFrame
+				return "", nil, errFrame
 			}
 		}
 	}
 	if id, ok := obj["id"]; ok && !validWireID(id) {
-		return errFrame
+		return "", nil, errFrame
 	}
 	var method string
 	if json.Unmarshal(obj["method"], &method) != nil {
-		return errFrame
-	}
-	if len(b) > maxInputFrame && (method != "tools/call" || !isSendCall(obj["params"])) {
-		return errFrame
+		return "", nil, errFrame
 	}
 	if method == "notifications/cancelled" {
 		var p map[string]json.RawMessage
 		if json.Unmarshal(obj["params"], &p) != nil || !validWireID(p["requestId"]) {
-			return errFrame
+			return "", nil, errFrame
 		}
 	}
-	return nil
+	return method, obj["params"], nil
 }
 
 func validWireID(raw []byte) bool {

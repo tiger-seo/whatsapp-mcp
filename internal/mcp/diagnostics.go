@@ -538,7 +538,11 @@ func (d *Diagnostics) ordinaryRecord(r slog.Record, attrs []string) {
 		}
 		line += " " + attr
 	}
-	data := []byte(line + "\n")
+	d.queueOrdinary([]byte(line + "\n"))
+}
+
+// queueOrdinary queues a record that is dropped, and counted, when the sink is behind.
+func (d *Diagnostics) queueOrdinary(data []byte) {
 	d.mu.Lock()
 	if d.finished || d.draining || d.sinkFailed || len(d.ordinary) == 16 {
 		d.dropped++
