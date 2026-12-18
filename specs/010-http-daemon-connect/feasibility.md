@@ -1,10 +1,9 @@
 # Feature 010 Feasibility
 
-**Status**: Draft
+**Status**: Verified
 
 Gates F1–F5 of the [plan](plan.md#feasibility-and-review-gates). The baseline (T001), the probe plan and the results of
-T002–T006 on Windows and WSL2 are below. Linux and macOS native runs (T007) are not done, so the status stays
-`Draft`; see [T007](#t007-native-runs).
+T002–T006 on Windows and WSL2 are below, and the native Linux and macOS runs are in [T007](#t007-native-runs).
 
 ## Baseline and Probe Plan
 
@@ -289,7 +288,28 @@ of the F1 router with the endpoint contract's checks, the 16-connection accept l
 
 ## T007 Native Runs
 
-Windows 10 (windows/amd64) is native and passed (above). **Linux and macOS native runs are not done.** They need a
-temporary CI job on the branch (the plan's `ci.yml` sweep skips `testdata`), which needs the owner's approval and a
-push. WSL2 passed and is not native evidence. Until the owner approves the job and it runs on `ubuntu-latest` and
-`macos-latest`, `**Status**` stays `Draft`; the owner can instead accept the gap in writing at the design review.
+2026-12-18, source `ea46ac9` (the probes as at `75b1278`), `CGO_ENABLED=0`, go1.27.4. The owner approved a temporary
+CI job on the branch the same day; it was removed after the runs. GitHub Actions run
+[50264580508](https://github.com/tiger-seo/whatsapp-mcp/actions/runs/50264580508), both jobs successful.
+
+| Platform | Runner | Commands, each with its own exit code | Result |
+| --- | --- | --- | --- |
+| Windows 10, windows/amd64 | local | the runs recorded above | all `ok` |
+| Linux, linux/amd64 (kernel 7.0.0-1024-azure) | `ubuntu-latest` (ubuntu-26.04 image) | `go vet` of the five packages and the harness; `go test -count=1 -p 1 -v` of the five; `-count=20` router, `-count=20` admission, `-count=10` relay, `-count=5` stop, `-count=2` latch | 7 of 7 exit 0; 46 passing tests and subtests (router 11, admission 7, stop 8, relay 12, latch 8), 0 failed, 0 skipped |
+| macOS 26, darwin/arm64 (Darwin 25) | `macos-latest` | the same | 7 of 7 exit 0; 46 passing, 0 failed, 0 skipped |
+
+The F5 tables of the Linux and macOS runs are identical line for line and show the rows of findings 6 and 9.
+
+Every gate passes on the three platforms. What the probes do not show is the control of a named task:
+
+| Not shown by the probes | Task |
+| --- | --- |
+| Host, Origin and token checks, the production body check, stdio framing of the relay, the 8 MiB preflight | T013, T018, T023 |
+| Send and download over HTTP; the response bound at 8 MiB | T014, T015, T018 |
+| Timeouts, `431`, a stalled reader (recorded per platform), a discarded send reply | T014, T018, T023 |
+| A stop during a store read or a send | T022 |
+| The guard rule of research R9 | T037 |
+| The relay's local answers, keepalive and ninth request | T023 |
+| Idle sweeps; the in-flight limit of 12 and its exemption | T014 |
+
+Not run natively: linux/arm64 and darwin/amd64.

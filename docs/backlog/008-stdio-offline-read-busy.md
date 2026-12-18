@@ -8,7 +8,8 @@
 
 `TestMCPStdioOfflineRead/info` (`cmd/whatsapp-mcp`) failed on Linux in CI run 46178679245, attempt 1, at `90a0af2`
 on 2026-11-28: `direct contact result differs from the exact chat read`, where the reply was the `busy` tool error.
-Attempt 2 passed on the same commit.
+Attempt 2 passed on the same commit. It failed the same way on Linux on 2026-12-18 in CI run 50264580387, at
+`ea46ac9` (branch `010-http-daemon-connect`, which changes no production or test code of this command).
 
 ## Cause
 
