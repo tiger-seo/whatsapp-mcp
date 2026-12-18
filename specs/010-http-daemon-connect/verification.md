@@ -11,6 +11,7 @@ that was not run is "not verified".
 | design | 2026-12-17 | 2a26024 | BLOCK | |
 | design | 2026-12-18 | 5d070d9 | BLOCK | |
 | design | 2026-12-18 | f611d82 | CONCERNS | Accept decisions 2, 3, 5, 6 and 7; fix the low finding (2026-12-18) |
+| design | 2026-12-18 | f0c3101 | CONCERNS | |
 
 ## Feasibility
 
@@ -53,6 +54,10 @@ date was set.
 | 5 | Embedded `stdio` stops offering the 2026-07-28 protocol (FR-017, R9); only the go-sdk client's fallback was checked | Accepted. |
 | 6 | The other residual risks of [research R7](research.md#r7-residual-risks-to-record), among them a session whose `initialize` was refused over HTTP holding one of 8 slots until the idle close | Accepted. |
 | 7 | A local process without the token takes all 16 connection slots; new connections are closed and `--connect` relays exit | Accepted; the alternative is in the [backlog](../../docs/backlog/010-connection-exhaustion.md), to revisit before the first release. |
+| 8 | Round 5: clients that hold the token can fill the 16 slots too (idle keep-alive connections of several `--connect` relays), and a relay then exits 1; decision 7 does not cover this | Open. |
+
+Round 5 also noted that the revisit points of decisions 2 and 7 name no release (`v0.2.0` already offers sending),
+and that the plan's budget values are not recorded as approved. Both are open.
 
 ## Not verified
 
