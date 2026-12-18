@@ -39,7 +39,43 @@ fired the SDK error latch, but two other things do with today's guard: a `tools/
 `initialize` the guard refused (HTTP and `stdio`), and per-request protocol metadata on `ping`, `initialize` or
 `logging/setLevel` (`stdio` only). Without the guard a duplicate `notifications/initialized` does too (positive
 control). The design answers both with [research R9](research.md#r9-one-protocol-handshake-on-every-transport),
-not yet implemented (T037). See [research R7](research.md#r7-residual-risks-to-record).
+implemented on 2026-12-18 (T037, below). See [research R7](research.md#r7-residual-risks-to-record).
+
+## Implementation: foundation (T036, T010, T009, T012, T037, T011)
+
+2026-12-18, working tree on top of `a48855b` (not committed at the time of the runs), Windows 10 amd64, Go 1.27.4,
+`CGO_ENABLED=0`, synthetic data only.
+
+| Command | Result |
+| --- | --- |
+| `gofmt -l .` | no output |
+| `go vet ./...`; `go vet ./internal/wa/testdata/cmd/session-check`; `go mod verify` | exit 0, 0, 0 |
+| `go build ./cmd/whatsapp-mcp` for windows/amd64, linux/amd64, linux/arm64, darwin/amd64, darwin/arm64 | exit 0 each |
+| `go vet` of the changed packages for linux/amd64 and darwin/arm64 | exit 0, 0 |
+| `go test -count=1 ./cmd/whatsapp-mcp` | exit 0, 220 s |
+| `go test -count=1 ./internal/mcp` | exit 0, 198 s |
+| `go test -count=1` of `private`, `config`, `lock`, `mcp`, `media`, `store`, `token`, `wa` together | exit 1: `mcp` only, see below; the other seven pass |
+| the five feasibility packages (command in [feasibility.md](feasibility.md#t007-native-runs)) | exit 0 |
+| `git ls-files --eol` | no `w/crlf` |
+
+In the combined run three large-data tests of `internal/mcp` (two cases of `TestMCPMessageAcceptanceScale` and
+`TestMessageBudgetContextRows`) passed the 5 s store deadline while the `store`, `media` and `wa` tests ran beside
+them. The package alone passes.
+
+WSL2 (kernel 5.15.90.1, Go 1.27.4; not native Linux): `go test -count=1 -v -run
+"Publish|Token|Create|Load|Replace|Link|Leftover|Mode|Permissions|FIFO|Listen|Connect" ./internal/private
+./internal/token ./internal/config`: exit 0, 41 passing tests and subtests, none failed or skipped, the publish on
+tmpfs (`/dev/shm`) included.
+
+`go test ./...` was not run as one command; the packages left out import nothing that changed. `govulncheck` was not
+run (it failed on this toolchain before this change, above).
+
+Two things the tasks did not ask for:
+
+- Until the relay exists (T027), every command refuses `--connect` and `WHATSAPP_MCP_CONNECT` with exit 2, so that
+  `stdio` cannot start an embedded session when a relay was asked for.
+- Existing guard tests got the `initialize` preamble, and the two tests that called `Subscribe` now expect
+  `method not found`, as T037 says. No other assertion changed.
 
 ## Owner decisions
 
@@ -66,4 +102,8 @@ above, and for an approval of the values: the owner approved the plan's budget t
 ## Not verified
 
 - F1-F5 on linux/arm64 and darwin/amd64.
-- Everything after the design review: no production code exists yet.
+- macOS: nothing after the design review has run there (only `go vet` and the builds for darwin from Windows).
+- Native Linux: nothing after the design review. The WSL2 run below covers three packages only, not `internal/mcp`.
+- The token publish on btrfs, XFS and ZFS, and on a file system without the no-replace rename (only the error mapping
+  is tested).
+- No HTTP listener, `serve` endpoint, relay or `token` command exists yet.
