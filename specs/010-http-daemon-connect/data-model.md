@@ -44,13 +44,13 @@ text of `media_download_enabled` changes from "embedded stdio" to "stdio and ser
 | --- | --- |
 | ID | `crypto/rand.Text()` (26 characters); sent in `Mcp-Session-Id` on the `initialize` reply; never logged. |
 | Transport | One `StreamableServerTransport` connected through `Server.Connect`, so it has its own admission guard. |
-| Last request | Time of the latest accepted request; drives the 10 min idle close. |
+| Idle count | One-minute sweeps since the latest accepted request; a request resets it; at 10 the session closes. |
 | In flight | Count of this session's requests inside the SDK; a session is not idle while it is above zero. |
 
 **States**
 
 ```text
-(initialize POST, slot free) ──▶ open ──DELETE / idle 10 min / guard failure / daemon stop──▶ closed (ID removed, 404)
+(initialize POST, slot free) ──▶ open ──DELETE / idle 10 sweeps / guard failure / daemon stop──▶ closed (ID removed, 404)
 ```
 
 At most 8 open sessions. A session never outlives the process, the token value it was opened with, or the owner.

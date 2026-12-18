@@ -23,7 +23,7 @@ SDK, a tool, the store or the account.
 | 6 | `POST`: `Content-Type: application/json` (parameters such as `charset=utf-8` allowed); `Accept` includes `application/json` and `text/event-stream`; no `Last-Event-ID`; `MCP-Protocol-Version`, if present, is `2024-11-05`, `2025-03-26`, `2025-06-18` or `2025-11-25` | `415` or `400`. |
 | 7 | `POST` body: one JSON-RPC message (no batch), valid under the stdio frame rules, at most 64 KiB, or 512 KiB for `tools/call` of `send_message`, `send_file` or `send_audio_message`; read within 15 s | `413` (size) or `400` (shape). A body far over the cap is not read to the end, so a client that keeps uploading may see its connection reset instead of the `413`. |
 | 8 | Session: without `Mcp-Session-Id` only `initialize` is accepted and creates a session if fewer than 8 are open; with it, the ID must name an open session and the message must not be `initialize` | `400` (no ID, not `initialize`; or `initialize` with an ID), `503` with `Retry-After: 5` (no session slot), `404` (unknown or closed ID). |
-| 9 | Fewer than 16 requests in flight across all sessions | `503`, `Retry-After: 1`. |
+| 9 | A request (a message with an ID): fewer than 12 in flight across all sessions. Notifications and `DELETE` are not counted | `503`, `Retry-After: 1`. |
 
 Refusal bodies are fixed short texts; they never echo a header, the path, the body or the token. A refusal before
 authentication (checks 2 and 3) also sets `Connection: close`.
@@ -60,7 +60,7 @@ lead to an SDK error that stops the process. Such a session cannot be initialize
 | Response write | 2 min 45 s per request |
 | Response message | 8 MiB (over: the session is closed) |
 | Keep-alive idle | 60 s |
-| Session idle | 10 min without a request |
+| Session idle | 10 one-minute sweeps without a request (9 to 10 min of running time; a suspend counts as at most one) |
 
 ## Session end
 

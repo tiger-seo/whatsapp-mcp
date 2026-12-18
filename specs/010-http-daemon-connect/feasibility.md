@@ -220,10 +220,13 @@ of the F1 router with the endpoint contract's checks, the 16-connection accept l
 2. **A body far over the cap is not read to the end.** The router reads at most 512 KiB + 1 byte and answers `413`;
    a client that keeps uploading may see a reset of its connection instead of the status (64 MiB: reset; 1 MiB and
    8 MiB: `413`). Nothing reaches the SDK either way. The endpoint contract says so now.
-3. **The 16-request in-flight limit is reached only by held calls plus other transient requests.** The guard allows one
+3. **The in-flight limit is reached only by held calls plus other transient requests.** The guard allows one
    tool call per session, so at most 8 requests stay in flight for long (8 sessions); the others finish at once.
    The limit still protects against a burst. The probe lowered it to 8 to reach it deterministically. T014 uses the
    production value with the stalled-reader case and does the same lowering only for the deterministic case.
+   Corrected 2026-12-18: the planned value of 16 equalled the connection limit, so over HTTP/1.1 it could never be
+   reached. The design now says 12, counting requests only. The harness keeps 16, and neither the exemption of
+   notifications and `DELETE` nor the relay's keepalive is probed; T014 and T023 test them.
 4. **A bad `initialize` still creates a session.** With parameters that are an array, a numeric `protocolVersion`, an
    unsupported or 2026-07-28 version, or no `clientInfo`, the SDK answers `200` with a session ID and the session
    stays open until the 10 minute idle close. A token holder can use up the 8 slots with them. A missing `params`

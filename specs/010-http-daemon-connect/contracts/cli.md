@@ -34,13 +34,16 @@ whatsapp-mcp stdio --connect http://127.0.0.1:8000/mcp [--data-dir <dir>]
   first"). Never takes the lock, opens the store or creates the data directory.
 - Relays MCP messages between stdin/stdout and the daemon, unchanged, except that the relay itself answers, and
   does not send: `server/discover` (`-32601`, message `method not found`); a request whose `_meta` names a protocol
-  version (`-32602`, `invalid parameters`); before `initialize` has created the daemon session, `ping` (empty
-  result) and every other request (`-32600`, `invalid request`), with notifications dropped; and a request that
-  arrives while eight are being written (`-32001`, retryable). A `503` from the daemon also becomes a `-32001`
-  error for that request. A second `initialize` after one that was answered with an error ends the relay with
-  exit 1. Requests other than `initialize` are written concurrently, so a cancellation, a `ping` or a second call is not
-  held back by a running call. stdout carries protocol messages only; diagnostics go to stderr. Input frames: 64 KiB,
-  512 KiB for a send call; output frames 8 MiB.
+  version (`-32602`, `invalid parameters`); a request that arrives while eight are being written (`-32001`,
+  retryable); and, until `initialize` has created the daemon session, every message but a valid `initialize`, as a
+  new embedded session answers it (`ping`: empty result; invalid parameters: `-32602`; other requests: `-32600`,
+  `invalid request`; notifications: dropped). A `503` from the daemon also becomes a `-32001` error for that request.
+  A second `initialize` once a session exists ends the relay with exit 1. Requests other than `initialize` are
+  written concurrently, so a cancellation, a `ping` or a second call is not held back by a running call. stdout
+  carries protocol messages only; diagnostics go to stderr. Input frames: 64 KiB, 512 KiB for a send call; output
+  frames 8 MiB.
+- After a successful `initialize` the relay sends its own `ping` every 4 minutes and keeps the replies off stdout, so
+  the daemon does not close the session of a client that is only quiet.
 - Settings that only apply to an embedded session (send, download, ffmpeg, retention), when set by flag or
   environment, are named on stderr in one line as not applied; the daemon's own settings decide. Values in
   `config.toml` are the daemon's policy and are not reported.

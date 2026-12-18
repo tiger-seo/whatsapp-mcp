@@ -49,7 +49,7 @@ stages:
    `tools/call` of a send tool, as on `stdio`. Else 400 or 413.
 7. Session: no `Mcp-Session-Id` → only an `initialize` request may create a session (session-table slot, else 503
    with `Retry-After`); with an ID → it must name an open session, else 404 (the MCP client then starts over).
-8. Request-in-flight slot across all sessions, else 503. Then the session transport's `ServeHTTP`.
+8. For a request (a message with an ID), an in-flight slot across all sessions, else 503. Then the session transport's `ServeHTTP`.
 
 **Rationale**: Host and Origin first, so a browser page cannot even probe the token check (DNS rebinding and
 cross-site requests). Authentication before path and method so that nothing but 401 is learned without the token, as
@@ -96,13 +96,18 @@ the token from `serve` at startup: mixes the secret into logs.
 connections, 16 KiB of request headers, 5 s to read headers, 15 s to read a body, 64 KiB / 512 KiB bodies (as
 `stdio` frames), 8 MiB per response message (the stdio output bound, checked before encoding), a write timeout of
 2 min 45 s (the 15 s body read, the send deadline of 2 min 15 s and 15 s margin: Go's write timeout starts when the request headers have been read), 60 s keep-alive idle, 8 open sessions, 10 min session
-idle, 16 requests in flight across all sessions. Unauthenticated and otherwise refused requests are counted per
+idle, 12 requests in flight across all sessions. Unauthenticated and otherwise refused requests are counted per
 reason and reported at most once per minute.
 
 **Rationale**: The write timeout must not cut a send reply that the tool contract allows; all other tools finish in
 10 s (65 s for downloads). Eight sessions covers several desktop assistants plus n8n workflows; each session already
 has one tool credit, so at most eight tool calls run at once, and the store's own admission still bounds reads. The
-idle timeout reclaims sessions whose client vanished without `DELETE`. Per-request refusal logs would let any local
+idle timeout reclaims sessions whose client vanished without `DELETE`. It counts one-minute sweeps, not wall time:
+a sweep adds one to each session with no request in flight, a request resets the count and the tenth closes the
+session, so time a machine is suspended counts as at most one minute and waking it does not expire a live relay's
+session (not verified on a real suspend). The in-flight limit is below the 16-connection limit on purpose: each
+HTTP/1.1 connection carries one request at a time, so a limit of 16 could never be reached. It counts requests only,
+so that a cancellation is never refused. Per-request refusal logs would let any local
 process fill the log; a per-minute summary keeps the evidence.
 
 **Alternatives considered**: Settings for these values: no current need (Principle IX). No write timeout: violates
@@ -123,29 +128,40 @@ with these exceptions found by feasibility F4 and the design review of 2026-12-1
   wrote one message at a time would hold back a `notifications/cancelled`, a `ping`, a second call (which should get
   `busy`) and a stdin EOF until the call ended.
 - A `503` is a retryable error for that request (`-32001`), not the end of the relay; the SDK treats it as transient.
+  The router never refuses a notification for the in-flight limit, so there is none without a request to answer.
 - `server/discover` is answered by the relay with `-32601` (`method not found`, as embedded `stdio`, R9) and not
-  sent, so a client that opens with it falls back to `initialize`.
-- The other local answers match the guard's too (R9), because the daemon cannot give them: a request whose `_meta`
-  names a protocol version gets `-32602` `invalid parameters` (the HTTP transport would answer `400`), and until
-  the relay has a daemon session, which `initialize` creates, it answers `ping` with an empty result and any other
-  request with `-32600` `invalid request`, and drops notifications (the router would answer `400`). `initialize`
-  is written on the reading goroutine, as notifications are, so later messages wait for the session ID.
+  sent, so a client that opens with it falls back to `initialize`. A request whose `_meta` names a protocol version is
+  likewise answered `-32602` `invalid parameters` and not sent (the HTTP transport would answer `400`).
+- **No daemon session yet** (until an `initialize` POST returns a session ID): the relay classifies each message as
+  a fresh guard would, with the guard's own parameter check, and sends only a valid `initialize`. Of the other
+  requests, `ping` gets an empty result, invalid parameters `-32602` and the rest `-32600` `invalid request`
+  (the router would answer `400`). Notifications are dropped; embedded `stdio` closes its session on an early
+  `notifications/initialized`, the relay does not. A `503` to `initialize` creates no session, so the client may
+  send it again. `initialize` is written on the reading goroutine, as notifications are, so later messages wait
+  for the session ID.
+- **With a daemon session**, a second `initialize` ends the relay (the router answers `400`), as it closes an
+  embedded session.
+- **Keepalive.** After the daemon has answered `initialize` with a result, the relay sends its own `ping` every
+  4 minutes. Its ID is `relay-ping-` plus `rand.Text()`, so it cannot collide with a client's ID (the guard closes a
+  session on a duplicate). At most one is outstanding; its reply, an error such as `busy` included, is not written
+  to stdout; a `503` is ignored. Any other failure of a ping ends the relay, so a stopped daemon is reported without
+  waiting for the next call. Without the ping, a desktop assistant that paused for 10 minutes would lose the server:
+  its next call would get `404`, the relay would exit, and a stdio client need not start it again (design review
+  round 3).
 - A request that arrives while eight are being written is answered by the relay with the retryable `-32001`
   error. The relay never stops reading stdin, so a cancellation behind it is not held back. The daemon's guard
   holds at most four requests of a session and answers the others at once, so this is not reached in normal use.
-- A second `initialize` after one that the daemon answered with an error ends the relay: the SDK transport has
-  issued a session ID by then and the router refuses `initialize` with one. Embedded `stdio` would accept it.
 - A response whose error is not a wire error is the SDK client's local answer to a request that ended without a reply
   (daemon stopped, stream cut); the relay passes it on and ends with exit 1.
 - Both response bounds are set: the body cap stops an over-size JSON reply, `MaxEventSize` an over-size SSE reply.
 
 The daemon's session ID is captured by the SDK client connection from the `initialize` response. On stdin EOF,
 SIGINT, SIGTERM or Ctrl+Break the relay closes the client connection (5 s bound), which sends `DELETE`, and exits 0;
-without it a killed relay would hold one of the 8 session slots for the 10 minute idle time. Any other HTTP failure
+without it a killed relay, which also stops pinging, would hold one of the 8 session slots until the idle close. Any other HTTP failure
 ends the relay with a stderr reason and exit 1; there is no fallback and no reconnect.
 
-**Rationale**: The client and the daemon negotiate `initialize` directly, so the proxy adds no protocol state and
-tools behave exactly as over HTTP. The SDK client transport handles SSE parsing and session headers; without an SDK
+**Rationale**: The client and the daemon negotiate `initialize` directly, so the proxy's only protocol state is
+whether a session exists and was initialized, and tools behave exactly as over HTTP. The SDK client transport handles SSE parsing and session headers; without an SDK
 client session it never opens the standalone stream (`sessionUpdated` is not called). Checking the peer address
 after dialling (not only the URL) refuses a `localhost` that resolves elsewhere. Env proxies (`HTTP_PROXY`) would
 otherwise route a loopback request elsewhere in some configurations; disabling them removes the question.
