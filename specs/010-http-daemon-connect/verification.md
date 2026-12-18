@@ -13,6 +13,7 @@ that was not run is "not verified".
 | design | 2026-12-18 | f611d82 | CONCERNS | Accept decisions 2, 3, 5, 6 and 7; fix the low finding (2026-12-18) |
 | design | 2026-12-18 | f0c3101 | CONCERNS | Fix finding 8, restate the revisit points, approve the budget values (2026-12-18) |
 | design | 2026-12-18 | 6fbac4d | CONCERNS | Accept that a token holder can also fill the connection slots (2026-12-18) |
+| design | 2026-12-18 | c76c950 | PASS | |
 
 ## Feasibility
 

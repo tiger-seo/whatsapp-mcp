@@ -8,9 +8,9 @@ description: "Implementation tasks for HTTP Daemon and Shared Session"
 
 **Format**: `[ID] [P?] [Story?] Description`. `[P]` marks separate files with no unmet dependencies once the stated prerequisite or phase is complete. Paths are relative to the repository root. Write the story tests first and observe the expected failures. Automated work uses temporary private data, synthetic fixtures, `httptest`/loopback listeners and `internal/wasim` only; no real account, no new dependency, no SDK or whatsmeow pin change. Always `CGO_ENABLED=0`. Do not cite requirement IDs (FR-, SC-, F01, ...) in code comments.
 
-## Current state: Feasibility verified; design review open
+## Current state: design review passed; implementation not started
 
-Probes F1-F5 (T001-T007) pass natively on Windows, Linux and macOS, and `feasibility.md` is `Verified`; their results and the design changes they caused are there. Design review rounds 1 to 3 ended in `BLOCK` and round 4 in `CONCERNS`; the owner accepted the residual risks and, after round 5, raised the connection limit and approved the budget values on 2026-12-18; the findings are answered in the design documents. Open gate: the owner design review (T008), then implementation.
+Probes F1-F5 (T001-T007) pass natively on Windows, Linux and macOS, and `feasibility.md` is `Verified`; their results and the design changes they caused are there. Design review round 7 ended in `PASS` at `c76c950` (T008; rows and owner decisions in `verification.md`). Next: the foundation tasks, T036 first. One note from that review for T023: the injected delay holds only the eight `tools/call` writes, so that the cancellation, the `ping` and the closing `DELETE` are not held with them.
 
 ## Phase 1: Setup and Feasibility
 
@@ -30,7 +30,7 @@ Probes F1-F5 (T001-T007) pass natively on Windows, Linux and macOS, and `feasibi
   ```
 
   Record in `feasibility.md`: source commit, exact commands, dates, OS/architecture, counts, exit codes read from the commands themselves, and limits. WSL2 and cross-builds are not native evidence. Set `**Status**: Verified` only when every gate passes or is listed as an owner-accepted limit or the control of a named task. If a gate fails, stop and revise the design (for example the SDK handler with a pre-dispatch HTTP guard); an SDK pin change is an owner decision.
-- [ ] T008 Create the "Owner reviews" table in `specs/010-http-daemon-connect/verification.md`; commit the feature directory (including `tasks.md`, harness sources and the verified `feasibility.md`); run the `owner-judge` agent in design mode, telling it to check that `docs/specification.md` (local) §8.3 A3 and §8.4 C3 record the `token` command, the `http-token` file and the `listen` and `connect` settings, and to decide on any F5 finding; record date, reviewed commit, verdict and owner decision. Confirm `.claude/hooks/owner-review-gate.sh` accepts only a current design `PASS` that covers `feasibility.md`. `BLOCK`, stale evidence or a scoped `CONCERNS` does not clear this gate.
+- [X] T008 Create the "Owner reviews" table in `specs/010-http-daemon-connect/verification.md`; commit the feature directory (including `tasks.md`, harness sources and the verified `feasibility.md`); run the `owner-judge` agent in design mode, telling it to check that `docs/specification.md` (local) §8.3 A3 and §8.4 C3 record the `token` command, the `http-token` file and the `listen` and `connect` settings, and to decide on any F5 finding; record date, reviewed commit, verdict and owner decision. Confirm `.claude/hooks/owner-review-gate.sh` accepts only a current design `PASS` that covers `feasibility.md`. `BLOCK`, stale evidence or a scoped `CONCERNS` does not clear this gate.
 
 **Checkpoint**: Feasibility verified and design `PASS` before any production task.
 
