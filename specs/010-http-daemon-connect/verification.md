@@ -12,6 +12,7 @@ that was not run is "not verified".
 | design | 2026-12-18 | 5d070d9 | BLOCK | |
 | design | 2026-12-18 | f611d82 | CONCERNS | Accept decisions 2, 3, 5, 6 and 7; fix the low finding (2026-12-18) |
 | design | 2026-12-18 | f0c3101 | CONCERNS | Fix finding 8, restate the revisit points, approve the budget values (2026-12-18) |
+| design | 2026-12-18 | 6fbac4d | CONCERNS | |
 
 ## Feasibility
 
@@ -53,7 +54,7 @@ date was set.
 | 4 | n8n's `DELETE` on close, its request timeout, re-initialization after a `404`, and `Origin` from Electron clients | Not verified; needs real clients. |
 | 5 | Embedded `stdio` stops offering the 2026-07-28 protocol (FR-017, R9); only the go-sdk client's fallback was checked | Accepted. |
 | 6 | The other residual risks of [research R7](research.md#r7-residual-risks-to-record), among them a session whose `initialize` was refused over HTTP holding one of 8 slots until the idle close | Accepted. |
-| 7 | A local process without the token takes all 16 connection slots; new connections are closed and `--connect` relays exit | Accepted; the alternative is in the [backlog](../../docs/backlog/010-connection-exhaustion.md), to revisit before the next tagged release that includes `serve`. |
+| 7 | A local process without the token takes all the connection slots (16 when accepted, 128 since row 8); new connections are closed and `--connect` relays exit | Accepted; the alternative is in the [backlog](../../docs/backlog/010-connection-exhaustion.md), to revisit before the next tagged release that includes `serve`. |
 | 8 | Round 5: clients that hold the token can fill the 16 slots too (idle keep-alive connections of several `--connect` relays), and a relay then exits 1; decision 7 does not cover this | Fix: 128 connections, and at most 10 (2 idle) per relay. A direct HTTP client with the token is not held to that cap. |
 
 Round 5 also asked for a release as the revisit point of decisions 2 and 7 (`v0.2.0` already offers sending), done
