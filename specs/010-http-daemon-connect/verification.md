@@ -10,6 +10,7 @@ that was not run is "not verified".
 | design | 2026-12-17 | 961c989 | BLOCK | |
 | design | 2026-12-17 | 2a26024 | BLOCK | |
 | design | 2026-12-18 | 5d070d9 | BLOCK | |
+| design | 2026-12-18 | f611d82 | CONCERNS | |
 
 ## Feasibility
 
@@ -53,6 +54,13 @@ Raised by the design reviews of 2026-12-17 and 2026-12-18 (rounds 1 to 3); decis
    2025-11-25. Only the go-sdk client's fallback was checked, not other SDKs'.
 6. The other residual risks of [research R7](research.md#r7-residual-risks-to-record), among them that a session
    whose `initialize` was refused over HTTP holds one of the 8 slots until the 10 minute idle close.
+7. Connection exhaustion (round 4, medium): a local process without the token can keep all 16 connections open; new
+   connections are then closed at accept and a `--connect` relay, quiet ones included because of its ping, exits 1.
+   Either accept it (research R7, `OPERATIONS.md`, narrower edge-case and SC-005 wording) or change the design (for
+   example, drop the oldest unauthenticated connection instead of refusing the new one).
+
+Round 4 also raised one low finding that needs no decision and is not yet answered: a quiet relay can still lose
+its session when two pings in a row get `503`, or exit when a ping meets the server's 60 s keep-alive close.
 
 ## Not verified
 
