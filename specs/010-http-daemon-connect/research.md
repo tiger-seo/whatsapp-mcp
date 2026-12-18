@@ -117,8 +117,9 @@ filled it). A relay needs at most 10 connections at once (8 request writes, its 
 notification or `DELETE`, which the reading goroutine sends one at a time), so it caps its transport at 10, keeps at
 most 2 idle and closes them after 30 s. Eight sessions then use at most 80 of 128. The limit bounds body memory at
 128 × 512 KiB, which only a token holder can send, because the token is checked before the body is read. A direct
-HTTP client with the token chooses its own connection count and is not held to the cap. Per-request refusal logs would let any local
-process fill the log; a per-minute summary keeps the evidence.
+HTTP client with the token chooses its own connection count, is not held to the cap and can take the other slots
+(accepted, [R7](#r7-residual-risks-to-record)). Per-request refusal logs would let any local process fill the log; a
+per-minute summary keeps the evidence.
 
 **Alternatives considered**: Settings for these values: no current need (Principle IX). No write timeout: violates
 M10. A per-request timeout shorter than the send deadline: cuts legitimate sends and invites a duplicate send.
@@ -205,7 +206,9 @@ The owner accepted these on 2026-12-18; the clients not tried stay unverified.
 - **Connection exhaustion** (design review round 4): a local process without the token can open all 128 connections
   and reopen each one as the 5 s header timeout closes it. New connections are then closed at accept, so requests
   fail, and a `--connect` relay, a quiet one included because its ping needs a new connection, exits 1 and stays
-  down until its client starts it again. No data or account access. Not taken: dropping the oldest unauthenticated
+  down until its client starts it again. A client with the token can do the same (design review round 6): it is not
+  held to the relay cap, and a connection it neither reuses nor closes stays for the 60 s idle time, so about two new
+  ones a second keep all 128 taken. No data or account access. Not taken: dropping the oldest unauthenticated
   connection instead of the new one ([backlog](../../docs/backlog/010-connection-exhaustion.md)).
 - **Port squatting**: another local process that binds `127.0.0.1:8000` before `serve` makes `serve` fail at startup
   (the owner sees it), but a `--connect` proxy started meanwhile would send it the token. Loopback TCP gives no
