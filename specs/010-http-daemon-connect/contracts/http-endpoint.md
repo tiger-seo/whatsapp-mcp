@@ -60,7 +60,7 @@ lead to an SDK error that stops the process. Such a session cannot be initialize
 | Response write | 2 min 45 s per request |
 | Response message | 8 MiB (over: the session is closed) |
 | Keep-alive idle | 60 s |
-| Session idle | 10 one-minute sweeps without a request (9 to 10 min of running time; a suspend counts as at most one) |
+| Session idle | 10 one-minute sweeps without a request (9 to 10 min of running time; a suspend counts as at most one); a request refused with `503` for the in-flight limit still counts as one |
 
 ## Session end
 

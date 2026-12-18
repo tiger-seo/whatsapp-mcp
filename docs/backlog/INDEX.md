@@ -31,3 +31,4 @@ changes.
 | [A download does not tell the client what kind of file it is](009-download-media-type.md) | 2026-12-04 | Open; proposed after an agent renamed a cached file | A change to the `download_media` result or description, another changed cache file, or before the first release |
 | [The ingest pressure test failed once on Linux](009-ingest-pressure-test-flake.md) | 2026-12-04 | Open; failed once, cause not established | Next failure, a change to tool admission, or before the first release |
 | [A second client session cannot use WhatsApp while the first one runs](009-second-stdio-session-lock.md) | 2026-12-04 | Open; follows from the single-owner design | Planning an MCP endpoint for `serve`, another `lock_held` report, or before the first release |
+| [A local process can take every connection of the daemon](010-connection-exhaustion.md) | 2026-12-18 | Open; accepted risk, design review | Before the first release, or a report of `serve` refusing connections |

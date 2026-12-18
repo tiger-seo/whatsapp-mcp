@@ -42,7 +42,7 @@ whatsapp-mcp stdio --connect http://127.0.0.1:8000/mcp [--data-dir <dir>]
   written concurrently, so a cancellation, a `ping` or a second call is not held back by a running call. stdout
   carries protocol messages only; diagnostics go to stderr. Input frames: 64 KiB, 512 KiB for a send call; output
   frames 8 MiB.
-- After a successful `initialize` the relay sends its own `ping` every 4 minutes and keeps the replies off stdout, so
+- After a successful `initialize` the relay sends its own `ping` every 4 minutes (1 minute after a `503`) and keeps the replies off stdout, so
   the daemon does not close the session of a client that is only quiet.
 - Settings that only apply to an embedded session (send, download, ffmpeg, retention), when set by flag or
   environment, are named on stderr in one line as not applied; the daemon's own settings decide. Values in

@@ -103,8 +103,9 @@ reason and reported at most once per minute.
 10 s (65 s for downloads). Eight sessions covers several desktop assistants plus n8n workflows; each session already
 has one tool credit, so at most eight tool calls run at once, and the store's own admission still bounds reads. The
 idle timeout reclaims sessions whose client vanished without `DELETE`. It counts one-minute sweeps, not wall time:
-a sweep adds one to each session with no request in flight, a request resets the count and the tenth closes the
-session, so time a machine is suspended counts as at most one minute and waking it does not expire a live relay's
+a sweep adds one to each session with no request in flight and the tenth closes it. Any authenticated request that
+names the session resets the count, one refused with `503` at the in-flight check included, so a busy daemon does not
+expire a live session; so time a machine is suspended counts as at most one minute and waking it does not expire a live relay's
 session (not verified on a real suspend). The in-flight limit is below the 16-connection limit on purpose: each
 HTTP/1.1 connection carries one request at a time, so a limit of 16 could never be reached. It counts requests only,
 so that a cancellation is never refused. Per-request refusal logs would let any local
@@ -144,7 +145,9 @@ with these exceptions found by feasibility F4 and the design review of 2026-12-1
 - **Keepalive.** After the daemon has answered `initialize` with a result, the relay sends its own `ping` every
   4 minutes. Its ID is `relay-ping-` plus `rand.Text()`, so it cannot collide with a client's ID (the guard closes a
   session on a duplicate). At most one is outstanding; its reply, an error such as `busy` included, is not written
-  to stdout; a `503` is ignored. Any other failure of a ping ends the relay, so a stopped daemon is reported without
+  to stdout. It does not take one of the eight write slots. After a `503` the next ping follows in 1 minute. The relay's
+  HTTP transport closes an idle connection after 30 s, before the daemon's 60 s, so it does not reuse a connection the
+  daemon is closing. Stdin EOF with a ping outstanding still exits 0. Any other failure of a ping ends the relay, so a stopped daemon is reported without
   waiting for the next call. Without the ping, a desktop assistant that paused for 10 minutes would lose the server:
   its next call would get `404`, the relay would exit, and a stdio client need not start it again (design review
   round 3).
@@ -188,13 +191,20 @@ bounded and reads do not need it, but the bind must still precede the connect; t
 
 ## R7. Residual risks to record
 
+The owner accepted these on 2026-12-18; the clients not tried stay unverified.
+
+- **Connection exhaustion** (design review round 4): a local process without the token can open all 16 connections
+  and reopen each one as the 5 s header timeout closes it. New connections are then closed at accept, so requests
+  fail, and a `--connect` relay, a quiet one included because its ping needs a new connection, exits 1 and stays
+  down until its client starts it again. No data or account access. Not taken: dropping the oldest unauthenticated
+  connection instead of the new one ([backlog](../../docs/backlog/010-connection-exhaustion.md)).
 - **Port squatting**: another local process that binds `127.0.0.1:8000` before `serve` makes `serve` fail at startup
   (the owner sees it), but a `--connect` proxy started meanwhile would send it the token. Loopback TCP gives no
   portable way to check the listening process. Mitigations considered: a proof-of-token handshake before the proxy
   sends the token (a non-standard pre-authentication exchange, against "every request needs the token"), or
   per-platform owner-PID lookup of the listening socket (Windows `GetExtendedTcpTable`, Linux `/proc/net/tcp`, no
   equivalent without privileges on macOS). Neither is proposed; the operator guide states the risk, and `token --new`
-  is the remedy after a suspected leak. The owner may decide otherwise at the design review.
+  is the remedy after a suspected leak.
 - **Token holder powers**: by the 2026-12-11 decision a token holder is the owner's client; a prompt-injected or
   compromised client can do what the policies allow (F01 residual, as for `stdio`).
 - **Diagnostics flood by an authenticated client**: guard denials are audited per event, and a burst can overflow the
@@ -221,7 +231,7 @@ bounded and reads do not need it, but the bind must still precede the connect; t
 - **Diagnostics records**: HTTP session open and close lines are ordinary (droppable) records, not mandatory ones, so
   a session-churn loop cannot fill the 16-record mandatory queue. Guard denials and tool error results are
   mandatory records today; see the diagnostics flood bullet above and the owner decision recorded in
-  [verification.md](verification.md#open-owner-decisions).
+  [verification.md](verification.md#owner-decisions).
 - **Port 8000 is also FastMCP's default**: another local MCP server on 8000 while `serve` is down would receive the
   token from `stdio --connect` (the squatting risk above); the operator guide says so.
 - **Clients not tried**: whether n8n's MCP client sends `DELETE` on close (an unclosed session holds a slot for 10

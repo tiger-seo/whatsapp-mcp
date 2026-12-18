@@ -10,7 +10,7 @@ that was not run is "not verified".
 | design | 2026-12-17 | 961c989 | BLOCK | |
 | design | 2026-12-17 | 2a26024 | BLOCK | |
 | design | 2026-12-18 | 5d070d9 | BLOCK | |
-| design | 2026-12-18 | f611d82 | CONCERNS | |
+| design | 2026-12-18 | f611d82 | CONCERNS | Accept decisions 2, 3, 5, 6 and 7; fix the low finding (2026-12-18) |
 
 ## Feasibility
 
@@ -38,29 +38,21 @@ fired the SDK error latch, but two other things do with today's guard: a `tools/
 control). The design answers both with [research R9](research.md#r9-one-protocol-handshake-on-every-transport),
 not yet implemented (T037). See [research R7](research.md#r7-residual-risks-to-record).
 
-## Open owner decisions
+## Owner decisions
 
-Raised by the design reviews of 2026-12-17 and 2026-12-18 (rounds 1 to 3); decision 1 is done, the others are open.
+Raised by the design reviews of 2026-12-17 and 2026-12-18. The owner (`tiger-seo`) decided on 2026-12-18; recorded in
+`docs/specification.md` §8.11. The accepted items are residual risks with every application bound enforced; no expiry
+date was set.
 
-1. Native Linux and macOS runs: the owner approved the temporary CI job on 2026-12-18; done.
-2. Diagnostics flood: a burst of guard denials or tool errors from authenticated clients can fill the 16-record
-   mandatory diagnostics queue and stop the daemon for every session (backlog 008). Accept this and say so in
-   FR-009 (done as a noted exception), or count repeated refusals instead of queuing one record each.
-3. Port squatting and port 8000 (FastMCP's default): accept, or ask for a mitigation.
-4. Not verified with real clients: whether n8n's MCP client sends `DELETE` on close and its request timeout (about 60
-   s?), whether n8n initializes again after a `404` for an idle session, and whether Electron-based clients send
-   `Origin`.
-5. Embedded `stdio` stops offering the 2026-07-28 protocol (FR-017, R9): a client that tries it falls back to
-   2025-11-25. Only the go-sdk client's fallback was checked, not other SDKs'.
-6. The other residual risks of [research R7](research.md#r7-residual-risks-to-record), among them that a session
-   whose `initialize` was refused over HTTP holds one of the 8 slots until the 10 minute idle close.
-7. Connection exhaustion (round 4, medium): a local process without the token can keep all 16 connections open; new
-   connections are then closed at accept and a `--connect` relay, quiet ones included because of its ping, exits 1.
-   Either accept it (research R7, `OPERATIONS.md`, narrower edge-case and SC-005 wording) or change the design (for
-   example, drop the oldest unauthenticated connection instead of refusing the new one).
-
-Round 4 also raised one low finding that needs no decision and is not yet answered: a quiet relay can still lose
-its session when two pings in a row get `503`, or exit when a ping meets the server's 60 s keep-alive close.
+| # | Question | Decision |
+| --- | --- | --- |
+| 1 | Native Linux and macOS runs | Temporary CI job approved; done. |
+| 2 | A burst of guard denials or tool errors from authenticated clients fills the 16-record diagnostics queue and stops the daemon for every session | Accepted; revisit before the first release that offers sending ([backlog](../../docs/backlog/008-rapid-send-diagnostic-overflow.md)). |
+| 3 | Another process on the port, port 8000 included, receives the token from `--connect` | Accepted; the operator guide says so. |
+| 4 | n8n's `DELETE` on close, its request timeout, re-initialization after a `404`, and `Origin` from Electron clients | Not verified; needs real clients. |
+| 5 | Embedded `stdio` stops offering the 2026-07-28 protocol (FR-017, R9); only the go-sdk client's fallback was checked | Accepted. |
+| 6 | The other residual risks of [research R7](research.md#r7-residual-risks-to-record), among them a session whose `initialize` was refused over HTTP holding one of 8 slots until the idle close | Accepted. |
+| 7 | A local process without the token takes all 16 connection slots; new connections are closed and `--connect` relays exit | Accepted; the alternative is in the [backlog](../../docs/backlog/010-connection-exhaustion.md), to revisit before the first release. |
 
 ## Not verified
 

@@ -44,7 +44,7 @@ text of `media_download_enabled` changes from "embedded stdio" to "stdio and ser
 | --- | --- |
 | ID | `crypto/rand.Text()` (26 characters); sent in `Mcp-Session-Id` on the `initialize` reply; never logged. |
 | Transport | One `StreamableServerTransport` connected through `Server.Connect`, so it has its own admission guard. |
-| Idle count | One-minute sweeps since the latest accepted request; a request resets it; at 10 the session closes. |
+| Idle count | One-minute sweeps since the latest authenticated request naming the session, a `503` one included; at 10 it closes. |
 | In flight | Count of this session's requests inside the SDK; a session is not idle while it is above zero. |
 
 **States**
