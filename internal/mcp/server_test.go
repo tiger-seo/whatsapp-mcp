@@ -62,8 +62,9 @@ func TestServerConstruction(t *testing.T) {
 	if err == nil && len(prompts.Prompts) != 0 {
 		t.Error("prompts unexpectedly exposed")
 	}
-	if err := client.Subscribe(ctx, &sdk.SubscribeParams{URI: "test://synthetic"}); err != nil {
-		t.Fatal(err)
+	// A client on the protocol with a handshake sends the request, and is refused.
+	if err := client.Subscribe(ctx, &sdk.SubscribeParams{URI: "test://synthetic"}); err == nil || !strings.Contains(err.Error(), "method not found") {
+		t.Fatalf("subscription: %v, want method not found", err)
 	}
 	awaitDiagnostic(t, func() bool { return strings.Contains(w.String(), "event=denied") })
 	if _, err := client.ListTools(ctx, nil); err != nil {
@@ -606,8 +607,8 @@ func TestServerNoSamplingOrElicitation(t *testing.T) {
 			if _, err := cs.ListTools(ctx, nil); err != nil {
 				t.Fatal(err)
 			}
-			if err := cs.Subscribe(ctx, &sdk.SubscribeParams{URI: "test://synthetic"}); err != nil {
-				t.Fatal(err)
+			if err := cs.Subscribe(ctx, &sdk.SubscribeParams{URI: "test://synthetic"}); err == nil || !strings.Contains(err.Error(), "method not found") {
+				t.Fatalf("subscription: %v, want method not found", err)
 			}
 			awaitDiagnostic(t, func() bool { return strings.Contains(w.String(), "event=denied") })
 			if err := cs.Ping(ctx, nil); err != nil {

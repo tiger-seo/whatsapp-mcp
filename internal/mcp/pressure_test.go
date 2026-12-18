@@ -20,6 +20,7 @@ func TestMCPFlood(t *testing.T) {
 	}
 	inner.input = append(inner.input, wire(t, `{"jsonrpc":"2.0","id":257,"method":"ping"}`))
 	g := newGuardedConnection(inner)
+	completeInitialize(t, g)
 	t.Cleanup(func() { _ = g.Close() })
 	m, err := g.Read(ctx)
 	if err != nil {

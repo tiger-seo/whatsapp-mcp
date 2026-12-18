@@ -20,6 +20,7 @@ func TestMessageGuardCapacityAndRetirement(t *testing.T) {
 		wire(t, `{"jsonrpc":"2.0","id":5,"method":"ping"}`),
 	}}
 	g := newGuardedConnection(c)
+	completeInitialize(t, g)
 	defer g.Close()
 	var admitted []jsonrpc.ID
 	for range 4 {
@@ -58,6 +59,7 @@ func TestMessageGuardDeadlineAndFailedOutput(t *testing.T) {
 				wire(t, `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}`),
 			}}
 			g := newGuardedConnection(c)
+			completeInitialize(t, g)
 			defer g.Close()
 			start := time.Now()
 			m, err := g.Read(context.Background())
@@ -93,6 +95,7 @@ func TestMessageGuardProtocolErrorRedaction(t *testing.T) {
 	c := &scriptedConnection{input: []jsonrpc.Message{wire(t, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_messages","arguments":{"query":"query-marker"}}}`)}}
 	reporter := &guardTestReporter{}
 	g := newGuardedConnection(c)
+	completeInitialize(t, g)
 	g.reporter = reporter
 	defer g.Close()
 	m, err := g.Read(context.Background())

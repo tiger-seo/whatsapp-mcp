@@ -557,6 +557,37 @@ func validStringField(fields map[string]json.RawMessage, name string) bool {
 	return len(raw) > 0 && raw[0] == '"' && json.Unmarshal(raw, &value) == nil
 }
 
+// The member of _meta that asks the SDK for its protocol without a handshake.
+const metaProtocolVersion = "io.modelcontextprotocol/protocolVersion"
+
+// namesProtocolVersion reports parameters whose _meta names a protocol version. Every _meta member is read, so
+// that a repeated one cannot hide it, and names are compared exactly, as the SDK reads them. Parameters that
+// cannot be read through count as naming one.
+func namesProtocolVersion(params json.RawMessage) bool {
+	d := json.NewDecoder(bytes.NewReader(params))
+	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
+		return false
+	}
+	for d.More() {
+		key, err := d.Token()
+		var value json.RawMessage
+		if err != nil || d.Decode(&value) != nil {
+			return true
+		}
+		if key != "_meta" {
+			continue
+		}
+		var meta map[string]json.RawMessage
+		if json.Unmarshal(value, &meta) != nil {
+			continue
+		}
+		if _, ok := meta[metaProtocolVersion]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 // validRequestParams checks a request's parameters. A call of a send tool may be as long as its text needs.
 func validRequestParams(r *jsonrpc.Request, send bool) bool {
 	switch r.Method {
@@ -684,19 +715,22 @@ func (g *guardedConnection) Read(ctx context.Context) (jsonrpc.Message, error) {
 			g.mu.Unlock()
 			return nil, g.fail()
 		}
-		if r.Method == "initialize" {
-			if g.initialized {
-				g.mu.Unlock()
-				return nil, g.fail()
-			}
+		// Only the protocol with a handshake is served: the other one keeps no session state to check against, and
+		// the SDK logs what goes wrong in it as its own failure.
+		discover := r.Method == "server/discover"
+		versioned := !discover && namesProtocolVersion(r.Params)
+		if r.Method == "initialize" && g.initialized && !versioned {
+			g.mu.Unlock()
+			return nil, g.fail()
 		}
+		early := !g.initialized && r.Method != "initialize" && r.Method != "ping"
 		tool := r.Method == "tools/call"
 		identity := guardToolIdentity(r)
 		if (identity.send() && !g.sends) || (identity == DiagnosticDownloadMedia && !g.downloads) {
 			identity = DiagnosticToolUnknown
 		}
 		busy := len(g.active) >= 4 || (tool && g.tool)
-		invalid := !validRequestParams(r, identity.send())
+		invalid := versioned || !validRequestParams(r, identity.send())
 		if !busy {
 			if g.nextID == math.MaxUint64 {
 				g.mu.Unlock()
@@ -721,17 +755,25 @@ func (g *guardedConnection) Read(ctx context.Context) (jsonrpc.Message, error) {
 		}
 		g.mu.Unlock()
 		unsupported := strings.HasPrefix(r.Method, "notifications/") || r.Method == "subscriptions/listen" || r.Method == "resources/subscribe" || r.Method == "resources/unsubscribe"
-		if busy || invalid || unsupported {
+		if busy || discover || invalid || early || unsupported {
 			code, text := int64(-32000), "server busy"
 			denial := GuardBusy
-			if invalid {
+			switch {
+			case discover:
+				// Every current client asks first and falls back to initialize, so this is not a denial to record.
+				code, text = jsonrpc.CodeMethodNotFound, "method not found"
+				denial = 0
+			case invalid:
 				code, text = jsonrpc.CodeInvalidParams, "invalid parameters"
 				denial = GuardInvalidParams
-			} else if unsupported {
+			case early:
+				code, text = jsonrpc.CodeInvalidRequest, "invalid request"
+				denial = GuardUnsupported
+			case unsupported:
 				code, text = jsonrpc.CodeMethodNotFound, "method not found"
 				denial = GuardUnsupported
 			}
-			if !g.report(denial, identity) {
+			if denial != 0 && !g.report(denial, identity) {
 				_ = g.Close()
 				return nil, errors.New("diagnostic delivery failed")
 			}

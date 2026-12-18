@@ -195,6 +195,7 @@ func TestGuardAdmissionAndRetirement(t *testing.T) {
 		c.input = append(c.input, wire(t, s))
 	}
 	g := testGuard(c)
+	completeInitialize(t, g)
 	first, err := g.Read(context.Background())
 	if err != nil || first.(*jsonrpc.Request).Method != "tools/call" {
 		t.Fatalf("first: %v %v", first, err)
@@ -284,6 +285,7 @@ func TestGuardRawIDBounds(t *testing.T) {
 func TestGuardWriteFailureRetainsCredit(t *testing.T) {
 	c := &scriptedConnection{input: []jsonrpc.Message{wire(t, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"test"}}`)}, writeErr: errors.New("failed")}
 	g := newGuardedConnection(c)
+	completeInitialize(t, g)
 	m, err := g.Read(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -378,6 +380,7 @@ func TestGuardHeldWriteKeepsToolCredit(t *testing.T) {
 		wire(t, `{"jsonrpc":"2.0","id":3,"method":"ping"}`),
 	}}, started: make(chan struct{}), release: make(chan struct{})}
 	g := newGuardedConnection(c)
+	completeInitialize(t, g)
 	m, err := g.Read(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -545,6 +548,7 @@ func TestGuardRejectsNotificationMethodsWithRequestIDs(t *testing.T) {
 		wire(t, `{"jsonrpc":"2.0","id":3,"method":"ping"}`),
 	}}
 	g := newGuardedConnection(c)
+	completeInitialize(t, g)
 	defer g.Close()
 	m, err := g.Read(context.Background())
 	if err != nil || m.(*jsonrpc.Request).Method != "ping" || len(c.output) != 2 {
@@ -658,6 +662,7 @@ func TestGuardAuditsSDKToolProtocolFailure(t *testing.T) {
 			c := &scriptedConnection{input: []jsonrpc.Message{wire(t, `{"jsonrpc":"2.0","id":"external","method":"tools/call","params":{"name":"secret"}}`)}}
 			r := &guardTestReporter{fail: fail}
 			g := newGuardedConnection(c)
+			completeInitialize(t, g)
 			g.reporter = r
 			m, err := g.Read(context.Background())
 			if err != nil {
@@ -715,6 +720,7 @@ func TestGuardBusyReplyBlocksNextRead(t *testing.T) {
 		wire(t, `{"jsonrpc":"2.0","id":3,"method":"ping"}`),
 	}}, started: make(chan struct{}), release: make(chan struct{})}
 	g := newGuardedConnection(c)
+	completeInitialize(t, g)
 	if _, err := g.Read(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -819,6 +825,7 @@ func TestGuardDeadlineRetainsPendingAndCredit(t *testing.T) {
 		wire(t, `{"jsonrpc":"2.0","id":2,"method":"ping"}`),
 	}}
 	g := newGuardedConnection(c)
+	completeInitialize(t, g)
 	first, err := g.Read(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -859,6 +866,7 @@ func TestGuardBusyWriteDeadlineRetainsCredit(t *testing.T) {
 		wire(t, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"test"}}`),
 	}}, started: make(chan struct{}), release: make(chan struct{})}
 	g := newGuardedConnection(c)
+	completeInitialize(t, g)
 	if _, err := g.Read(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -950,6 +958,7 @@ func TestGuardCancelledToolCannotSucceed(t *testing.T) {
 		wire(t, `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}`),
 	}}
 	g := newGuardedConnection(c)
+	completeInitialize(t, g)
 	m, err := g.Read(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -971,6 +980,7 @@ func TestGuardCancelledToolMayReturnError(t *testing.T) {
 		wire(t, `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}`),
 	}}
 	g := newGuardedConnection(c)
+	completeInitialize(t, g)
 	m, err := g.Read(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -992,6 +1002,7 @@ func TestGuardCancellationDuringResponseWrite(t *testing.T) {
 		wire(t, `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}`),
 	}}, started: make(chan struct{}), release: make(chan struct{})}
 	g := newGuardedConnection(c)
+	completeInitialize(t, g)
 	m, err := g.Read(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -1169,6 +1180,7 @@ func TestGuardSendAndReadDeadlines(t *testing.T) {
 			wire(t, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+tool+`"}}`),
 		}}
 		g := newGuardedConnection(c)
+		completeInitialize(t, g)
 		g.clock, g.sends = clock, true
 		if _, ok := g.admission(); ok {
 			t.Fatal("an admission before any call")
@@ -1333,6 +1345,7 @@ func TestGuardSendWritesASuccessReplyToACancelledRequest(t *testing.T) {
 	t.Run("after the handler returned", func(t *testing.T) {
 		c := &scriptedConnection{input: []jsonrpc.Message{wire(t, request), wire(t, cancel)}}
 		g := newGuardedConnection(c)
+		completeInitialize(t, g)
 		g.sends = true
 		m, err := g.Read(context.Background())
 		if err != nil {
@@ -1353,6 +1366,7 @@ func TestGuardSendWritesASuccessReplyToACancelledRequest(t *testing.T) {
 			wire(t, request), wire(t, cancel), wire(t, `{"jsonrpc":"2.0","id":2,"method":"ping"}`),
 		}}, started: make(chan struct{}), release: make(chan struct{})}
 		g := newGuardedConnection(c)
+		completeInitialize(t, g)
 		g.sends = true
 		m, err := g.Read(context.Background())
 		if err != nil {
