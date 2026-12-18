@@ -8,6 +8,7 @@ that was not run is "not verified".
 | Stage | Date | Commit | Verdict | Owner decision |
 | --- | --- | --- | --- | --- |
 | design | 2026-12-17 | 961c989 | BLOCK | |
+| design | 2026-12-17 | 2a26024 | BLOCK | |
 
 ## Feasibility
 
@@ -21,13 +22,16 @@ Probes F1-F5 and their results are in [feasibility.md](feasibility.md). Summary 
 | F4 relay | pass | pass | not verified | not verified |
 | F5 latch | pass | pass | not verified | not verified |
 
-F5 result for the owner's decision at the design review: none of 47 authenticated inputs fired the SDK error latch;
-without the guard a duplicate `notifications/initialized` does (positive control). See
-[research R7](research.md#r7-residual-risks-to-record).
+F5 result for the owner's decision at the design review: none of 47 single authenticated inputs on the HTTP path
+fired the SDK error latch, but two other things do with today's guard: a `tools/list` or `tools/call` after an
+`initialize` the guard refused (HTTP and `stdio`), and per-request protocol metadata on `ping`, `initialize` or
+`logging/setLevel` (`stdio` only). Without the guard a duplicate `notifications/initialized` does too (positive
+control). The design answers both with [research R9](research.md#r9-one-protocol-handshake-on-every-transport),
+not yet implemented (T037). See [research R7](research.md#r7-residual-risks-to-record).
 
 ## Open owner decisions
 
-Raised by the design review of 2026-12-17 (round 1); none is decided yet.
+Raised by the design reviews of 2026-12-17 (rounds 1 and 2); none is decided yet.
 
 1. Native Linux and macOS runs: approve the temporary CI job (`.github/workflows` job on the feature branch, removed
    afterwards, as in feature 009), or accept the gap in writing in `feasibility.md`.
@@ -37,6 +41,10 @@ Raised by the design review of 2026-12-17 (round 1); none is decided yet.
 3. Port squatting and port 8000 (FastMCP's default): accept, or ask for a mitigation.
 4. Not verified with real clients: whether n8n's MCP client sends `DELETE` on close and its request timeout (about 60
    s?), and whether Electron-based clients send `Origin`.
+5. Embedded `stdio` stops offering the 2026-07-28 protocol (FR-017, R9): a client that tries it falls back to
+   2025-11-25.
+6. The other residual risks of [research R7](research.md#r7-residual-risks-to-record), among them that a session
+   whose `initialize` was refused over HTTP holds one of the 8 slots until the 10 minute idle close.
 
 ## Not verified
 

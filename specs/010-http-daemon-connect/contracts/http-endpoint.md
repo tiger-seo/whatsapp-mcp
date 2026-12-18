@@ -30,16 +30,18 @@ authentication (checks 2 and 3) also sets `Connection: close`.
 
 The router reads and checks the body (check 7) before the session and in-flight checks (8 and 9). The 16-connection
 limit bounds that memory, at most 16 × 512 KiB. A request in a session that has not finished `initialize` passes to
-the session's guard, which answers it as over `stdio`: any request other than `initialize` and `ping` before a
-successful `initialize` gets the guard's invalid-request error, so a failed `initialize` cannot lead to an SDK
-error that stops the process.
+the session's guard, which answers it as over `stdio` ([research R9](../research.md#r9-one-protocol-handshake-on-every-transport)):
+any request other than `initialize` and `ping` gets `-32600` `invalid request`, so a failed `initialize` cannot
+lead to an SDK error that stops the process. Such a session cannot be initialized again (check 8); it ends on
+`DELETE` or by the idle close.
 
 ## Accepted requests
 
 - `POST` with `initialize`: creates the session; the reply carries `Mcp-Session-Id`. Protocol versions are those the
   pinned SDK supports for stateful sessions; an `initialize` that asks for 2026-07-28 is answered with 2025-11-25.
   The 2026-07-28 per-request protocol is not offered: the router's check 6 refuses its version header, so a client
-  that tries `server/discover` first gets `400` and falls back to `initialize`.
+  that tries `server/discover` first gets `400` and falls back to `initialize`. A request whose `_meta` names a
+  protocol version is also refused with `400`, by the SDK transport, before the guard.
 - `POST` with a request in an open session: passes the session's admission guard, then the SDK. The reply is an SSE
   stream carrying exactly that request's response. Guard and tool refusals (`busy`, invalid parameters, rate limits,
   policy denials) are the same JSON-RPC and tool results as over `stdio`.

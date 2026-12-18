@@ -199,7 +199,7 @@ of the F1 router with the endpoint contract's checks, the 16-connection accept l
 | F2 | `admission` | Held credit gives `busy` and starts no handler (5 calls, 1 handler). 8 sessions hold a call each: a 9th `initialize` gets `503`, `Retry-After: 5` and no session, further calls get `busy` from the guard, a call succeeds once one ends. With the in-flight limit lowered to 8 and 8 held, a request gets `503`, `Retry-After: 1` and does not reach the SDK; the next one succeeds. Bodies: exactly 64 KiB and exactly 512 KiB (send tool) pass, +1 byte, 65 KiB, 513 KiB, 1 MiB and 8 MiB get `413`, batches, two messages, bad JSON and an empty body get `400`; none reaches the SDK, and a valid request in the same session right after each succeeds. 17th connection is closed at accept without being read; a freed slot works. | 7 tests pass |
 | F3 | `stop` | The real owner pairs a simulated account and is connected. HTTP step first (2 sessions with a held call each): the calls are cancelled, the HTTP step takes 1 ms, then the owner stops in about 0.1 s, the quiet-stop check passes, the marker is clean and no goroutine of the router or the SDK server transport is left (5 rounds). The owner's stop with the HTTP server and its sessions still running also passes. A handler that ignores cancellation: the HTTP step returns at its 5 s wait (clean = false), the owner still stops in 0.1 s with a pass and a clean marker, and the late handler ends when released. | 3 tests pass (7.7 s) |
 | F4 | `relay` | A relay of newline-delimited JSON-RPC to `StreamableClientTransport` (`MaxRetries: -1`, `DisableStandaloneSSE`, no proxy, loopback peer check on the connected address, token on every request, redirects refused) passes `initialize`, `tools/list` and `tools/call` unchanged (result equal to the SDK client's direct result) and sends `DELETE` on stdin EOF (the session closes, the relay returns nil). A redirect is refused and its target is never hit. A `localhost` that connects to `192.0.2.7` is refused before a single byte is sent. A real SDK client over the relay (stdio side) connects, lists, calls and closes. Wrong token, unreachable daemon and a daemon stopped mid-call give a reason, an empty or protocol-only stdout and no token in the reason. | 8 tests pass |
-| F5 | `latch` | 35 authenticated inputs on an initialized session, 5 before `notifications/initialized`, 7 bad `initialize` requests: none fires the SDK error latch (a valid lifecycle and the unknown methods, bad parameters, bad ids, duplicate `notifications/initialized`, unknown cancels, stray responses, deep nesting, a mismatching `Mcp-Method` header, six concurrent requests, double `DELETE`). 20 router-refused or unauthenticated requests (no, wrong and `Basic` token, foreign `Host`, `Origin`, bad method, headers, body, session) reach the SDK 0 times and never fire it. Positive control: without the guard, a duplicate `notifications/initialized` sent to the SDK transport fires it, so the probe can see a firing. | 5 tests pass |
+| F5 | `latch` | 35 authenticated inputs on an initialized session, 5 before `notifications/initialized`, 7 bad `initialize` requests: none fires the SDK error latch (a valid lifecycle and the unknown methods, bad parameters, bad ids, duplicate `notifications/initialized`, unknown cancels, stray responses, deep nesting, a mismatching `Mcp-Method` header, six concurrent requests, double `DELETE`). 20 router-refused or unauthenticated requests (no, wrong and `Basic` token, foreign `Host`, `Origin`, bad method, headers, body, session) reach the SDK 0 times and never fire it. Sequences and per-request metadata do fire it: findings 6 and 9. Positive control: without the guard, a duplicate `notifications/initialized` sent to the SDK transport fires it, so the probe can see a firing. | 5 tests pass |
 
 | Command | Exit | Result |
 | --- | --- | --- |
@@ -207,6 +207,8 @@ of the F1 router with the endpoint contract's checks, the 16-connection accept l
 | `go test -count=1` of the five packages | 0 | all `ok` (router 1.6 s, admission 0.7 s, stop 7.7 s, relay 1.1 s, latch 13.0 s) |
 | `go test -count=20` router, `-count=20` admission, `-count=10` relay, `-count=5` stop, `-count=2` latch | 0 each | pass |
 | WSL2 (Ubuntu, Linux 5.15 microsoft-nbd-WSL2, amd64, go1.27.4): `go vet` of the packages, then `go test -count=1 -p 1` of the five packages | 0 and 0 | all `ok`. Recorded as **WSL2, not native Linux**. |
+| 2026-12-18, source `75b1278`, Windows: `go vet` of the five packages and the harness; `go test -count=1` of the five packages; `go test -count=2` latch and relay | 0, 0, 0 | all `ok` |
+| 2026-12-18, source `75b1278`, WSL2: `go vet`, then `go test -count=1 -p 1` of the five packages | 0, 0 | all `ok` |
 
 ### Findings that change the design
 
@@ -245,9 +247,8 @@ of the F1 router with the endpoint contract's checks, the 16-connection accept l
    initialization"): `TestInitializeVariantsThenRequests` shows 6 of the 20 failed-initialize rows fire it, and
    none of the valid-initialize rows; `ping` and notifications do not; an unsupported `protocolVersion` does not.
    That ends every session and stops `serve`. The same path exists over `stdio`. The design now has a guard rule
-   (T037: refuse every request other than `initialize` and `ping` until an `initialize` succeeded); the probe cannot
-   show the fix because the guard is production code, so T037's tests do. The F5 probe stays as the evidence of the
-   defect.
+   ([research R9](research.md#r9-one-protocol-handshake-on-every-transport), T037). The committed probe runs the
+   production guard without the rule, so it stays the evidence of the defect; T037's tests show the fix.
 7. **The relay must read stdin while a call runs** (design review round 1). The SDK client's `Write` blocks until the
    reply headers arrive, which for a tool call is the reply. A relay that wrote one message at a time held back a
    `notifications/cancelled`, a `ping`, a second call and stdin EOF until the call ended. The probe relay now writes
@@ -258,6 +259,19 @@ of the F1 router with the endpoint contract's checks, the 16-connection accept l
 8. **Stalled reader**: not probed as written. On Windows a 2.6 MB reply to a 4 KiB receive buffer never blocked the
    write (design review). The plan's expected outcome is restated (the guard ends that session at the tool deadline;
    the slot is freed when the write returns) and T014 records the result per platform.
+9. **Per-request metadata fires the latch over `stdio`** (design review round 2, 2026-12-18, source `75b1278`,
+   Windows and WSL2). A request whose `_meta` names the 2026-07-28 protocol skips the SDK's lifecycle. Over the
+   guarded transport that `stdio` uses (`TestPerRequestMetaOverGuardedTransport`), as the first message: `ping`,
+   `initialize` and `logging/setLevel` fire the latch; `tools/list` returns the tool list with no `initialize`;
+   `server/discover` returns a result that offers 2026-07-28, which is what a current go-sdk client gets today.
+   Over HTTP (`TestPerRequestMetaOverHTTP`) all ten inputs get `400` before the guard and none fires. The design
+   rule is [research R9](research.md#r9-one-protocol-handshake-on-every-transport). Its prototype in a scratch
+   worktree (not committed) answered the five guarded-transport inputs `-32602` or, for `server/discover`,
+   `-32601`, and no failed-initialize row fired. `go test ./internal/mcp ./cmd/whatsapp-mcp` on the prototype
+   showed which existing tests T037 changes; with them adapted by a test shortcut, four tests that send their own
+   `initialize` failed on the shortcut itself (they passed without it), so this is not a full passing run.
+   The relay's answers before a session, its ninth-request answer and its in-order `initialize` are not probed;
+   the probe relay blocks at a ninth request. T023 tests them.
 
 ### Limits
 

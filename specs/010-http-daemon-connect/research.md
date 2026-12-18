@@ -123,8 +123,18 @@ with these exceptions found by feasibility F4 and the design review of 2026-12-1
   wrote one message at a time would hold back a `notifications/cancelled`, a `ping`, a second call (which should get
   `busy`) and a stdin EOF until the call ended.
 - A `503` is a retryable error for that request (`-32001`), not the end of the relay; the SDK treats it as transient.
-- `server/discover` is answered by the relay with `-32601` (`request failed`, as embedded `stdio`) and not sent, so
-  a client that opens with it falls back to `initialize`.
+- `server/discover` is answered by the relay with `-32601` (`method not found`, as embedded `stdio`, R9) and not
+  sent, so a client that opens with it falls back to `initialize`.
+- The other local answers match the guard's too (R9), because the daemon cannot give them: a request whose `_meta`
+  names a protocol version gets `-32602` `invalid parameters` (the HTTP transport would answer `400`), and until
+  the relay has a daemon session, which `initialize` creates, it answers `ping` with an empty result and any other
+  request with `-32600` `invalid request`, and drops notifications (the router would answer `400`). `initialize`
+  is written on the reading goroutine, as notifications are, so later messages wait for the session ID.
+- A request that arrives while eight are being written is answered by the relay with the retryable `-32001`
+  error. The relay never stops reading stdin, so a cancellation behind it is not held back. The daemon's guard
+  holds at most four requests of a session and answers the others at once, so this is not reached in normal use.
+- A second `initialize` after one that the daemon answered with an error ends the relay: the SDK transport has
+  issued a session ID by then and the router refuses `initialize` with one. Embedded `stdio` would accept it.
 - A response whose error is not a wire error is the SDK client's local answer to a request that ended without a reply
   (daemon stopped, stream cut); the relay passes it on and ends with exit 1.
 - Both response bounds are set: the body cap stops an over-size JSON reply, `MaxEventSize` an over-size SSE reply.
@@ -183,14 +193,15 @@ bounded and reads do not need it, but the bind must still precede the connect; t
   itself; but a sequence does. An `initialize` that the guard rejects itself (no `clientInfo`, array `params`, a
   numeric `protocolVersion`) still gets a session ID from the SDK transport, and the next `tools/list` or
   `tools/call` in that session reaches the SDK before any `initialize` and logs "method invalid during
-  initialization" at error level (found by the design review; the same path exists over `stdio`). **Design rule
-  (T037)**: the guard refuses every request other than `initialize` and `ping` until an `initialize` has succeeded,
-  with its own invalid-request error. F5 covers sequences (failed `initialize` variants x follow-up methods); T037
-  turns the fired rows into answered rows, tested over `stdio` and HTTP. The list of inputs is still not exhaustive,
-  and without the guard a duplicate `notifications/initialized` fires the latch.
+  initialization" at error level (found by the design review; the same path exists over `stdio`).
+  A second path is per-request metadata: over the guarded transport that `stdio` uses, `ping`, `initialize` and
+  `logging/setLevel` whose `_meta` names the 2026-07-28 protocol fire the latch today (over HTTP the transport
+  answers `400` first). **R9 closes both** (T037). The list of inputs is still not exhaustive, and without the guard
+  a duplicate `notifications/initialized` fires the latch.
 - **Bad `initialize` requests keep a session slot**: an `initialize` with array parameters, a numeric `protocolVersion`
   or no `clientInfo` is answered `200` with a session that stays open until the 10 minute idle close, so a token
-  holder can occupy the 8 slots. Accepted as part of token-holder powers; the idle close reclaims them.
+  holder can occupy the 8 slots. Such a session cannot be initialized again, because the router refuses an
+  `initialize` with a session ID. Accepted as part of token-holder powers; the idle close reclaims them.
 - **Diagnostics records**: HTTP session open and close lines are ordinary (droppable) records, not mandatory ones, so
   a session-churn loop cannot fill the 16-record mandatory queue. Guard denials and tool error results are
   mandatory records today; see the diagnostics flood bullet above and the owner decision recorded in
@@ -224,3 +235,38 @@ the other known causes are a session that is already closing.
 **Alternatives considered**: Changing `guardedConnection` to tolerate write errors: weakens `stdio`, where a failed
 write means the pipe is broken. Matching the error text: breaks silently with a pin change. An `EventStore` so that
 replies can be replayed: adds retained message data and resumption, which the feature does not offer.
+
+## R9. One protocol handshake on every transport
+
+Added 2026-12-18 after design review round 2.
+
+**Decision**: The guard serves only the `initialize` lifecycle, on every transport. For each request (a message
+with an ID), in this order:
+
+1. `server/discover`: `-32601` `method not found`, with no diagnostic record, because a current client probes with
+   it on every connection.
+2. A `_meta` with the key `io.modelcontextprotocol/protocolVersion`, whatever its value, on any method; or
+   parameters that are invalid as today: `-32602` `invalid parameters`.
+3. Any method but `initialize` and `ping` before an `initialize` has succeeded: `-32600` `invalid request`.
+4. The existing unsupported-method and `busy` answers.
+
+"Succeeded" means the guard has forwarded a valid `initialize` to the SDK (the existing `initialized` flag, set
+when the request is read); the SDK handles `initialize` before it reads the next message, so a client that sends
+its next message right after the reply cannot race it. A refused `initialize` does not set the flag, so over
+`stdio` a later valid one is accepted; a second one after success still closes the session. Notifications are not
+answered and behave as today: `notifications/initialized` before `initialize` closes the session.
+
+**Rationale**: The SDK decides the lifecycle per request from that one `_meta` key and reports a misuse as an
+internal error, which stops the process. Refusing the key removes the class instead of listing inputs, and the
+other `io.modelcontextprotocol/` keys have no effect without it. HTTP sessions cannot use 2026-07-28 anyway (the
+transport is stateful), so offering it on `stdio` alone would give the transports different behaviour.
+A prototype of this rule in a scratch worktree (2026-12-18, not committed) gave no latch in any
+failed-initialize or per-request-metadata row of F5.
+
+**Consequences**: Embedded `stdio` stops offering 2026-07-28: a current go-sdk client gets `method not found` for
+`server/discover` and falls back to 2025-11-25. `Subscribe` from such a client now returns `method not found`;
+under 2026-07-28 it returned no error.
+
+**Alternatives considered**: Stripping the key and serving the request: the client would believe it speaks
+2026-07-28 while the server answers 2025-11-25. Refusing only the inputs known to fire: leaves the next SDK
+method unchecked. Keeping 2026-07-28 on `stdio`: needs its own lifecycle rules in the guard for one transport.

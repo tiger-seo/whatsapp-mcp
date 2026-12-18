@@ -88,8 +88,9 @@ internal/private/   # a general no-replace publish and replace-over for a file i
 OPERATIONS.md       # serve, token, --connect, loopback-only, residual risks, lock_held guidance
 ```
 
-**Structure Decision**: The guard refuses every request before a successful `initialize` (T037); the router lives in `internal/mcp` because it must use the guard and framing types there; it
-never receives the owner or a writable store. Token handling is its own small package so that `serve`, `token` and
+**Structure Decision**: The guard serves only the `initialize` lifecycle on every transport (T037,
+[research R9](research.md#r9-one-protocol-handshake-on-every-transport)). The router lives in `internal/mcp` because
+it must use the guard and framing types there; it never receives the owner or a writable store. Token handling is its own small package so that `serve`, `token` and
 the proxy share one parser without importing `internal/mcp` into the command for token work. The proxy path in
 `runStdio` returns before `runShell` opens the lock or the store.
 
@@ -99,7 +100,8 @@ the proxy share one parser without importing `internal/mcp` into the command for
    or create when absent; refuse an unsafe or invalid file with its remedy) → bind the listener → run-marker check
    and startup reconciliation → `prepareSending` → owner attach → shared tool server → HTTP serve. The token and the
    bind come before the run-marker check and the reconciliation (which can take up to 10 minutes on a large store),
-   so "address in use" and an unsafe token file are reported within 5 s: `runShell` gets a start hook for `serve`
+   so "address in use" and an unsafe token file are reported within 5 s (unless opening the store itself takes
+   longer, as the first open after a migration can): `runShell` gets a start hook for `serve`
    that runs after the store opens and before `RunGuard`. Any failure before the owner attach ends without a
    connection attempt (FR-002).
 2. **Request**: the ordered checks in [research R2](research.md#r2-what-the-router-itself-checks-and-in-what-order)
@@ -121,12 +123,18 @@ the proxy share one parser without importing `internal/mcp` into the command for
    way, with exit 1 (closes `docs/backlog/005-device-fault-command-wait.md` for `serve`).
 5. **Proxy (`stdio --connect`)**: settings → URL check → token read (private, capped) → relay. No lock, store, owner
    or data directory creation. The relay keeps reading stdin while a call runs (feasibility F4): every request is
-   written on its own goroutine (at most eight), notifications are written in order, so a cancellation, a `ping` or
-   a second call reaches the daemon at once. `server/discover` is answered by the relay (`-32601`, message
-   `request failed`, as embedded `stdio` answers it) and never sent. A `503` is a retryable error for that request
-   (code `-32001`), not the end of the relay. On stdin EOF: close the HTTP connection (sends `DELETE`), exit 0.
+   written on its own goroutine (at most eight), `initialize` and notifications are written in order, so a
+   cancellation, a `ping` or a second call reaches the daemon at once; a ninth request is answered with `-32001`
+   and reading goes on. `server/discover`, a per-request protocol `_meta` and requests before the daemon session
+   exists are answered by the relay as the guard answers them
+   ([research R5](research.md#r5-stdio---connect-relay)) and never sent. A `503` is a retryable error for that
+   request (code `-32001`), not the end of the relay. On stdin EOF: close the HTTP connection (sends `DELETE`), exit 0.
    On SIGINT, SIGTERM or Ctrl+Break: the same close within 5 s, exit 0. On any other HTTP or frame failure, or after
    passing on the SDK client's local error for a request that ended without a reply: stderr reason, exit 1.
+6. **Protocol (every transport)**: the guard answers `server/discover` with `method not found`, refuses a `_meta`
+   that names a protocol version, and serves only `initialize` and `ping` until an `initialize` has succeeded
+   ([research R9](research.md#r9-one-protocol-handshake-on-every-transport)). Embedded `stdio` stops offering
+   2026-07-28; its guard limits, tools and results are unchanged.
 
 ### Resource Budgets
 
@@ -143,7 +151,7 @@ Binary sizes. Design limits for owner review, not measurements. Boundary tests u
 | In flight | 16 POST/DELETE requests across all sessions. Held tool calls reach at most 8 (one per session); the rest are short requests, so the limit guards against bursts. | 17th gets 503 before the SDK; the next request after one ends succeeds. |
 | Process-wide policies | Existing: one send at a time and the send/lookup rate limits, the store's admission, the download cache's single slot. Shared by all sessions. | Two sessions' concurrent sends: one runs, the other `busy`; the rate limit counts both sessions. |
 | Refusal reporting | Per-reason counters for HTTP refusals (`host_origin`, `unauthenticated`, `not_found`, `method`, `body`, `session`, `capacity`); one summary line per reason at most once per 60 s; no client data in it. | 10,000 unauthenticated requests produce at most one summary line per minute and no diagnostics-queue failure. |
-| Proxy | Each response body capped at 8 MiB + 64 KiB and each SSE event too (`MaxEventSize`): either bound alone leaves one reply type unbounded; 5 s to connect; 3 min per request; at most 8 requests written at once; no retries, no redirects, no proxy; stdio frame bounds as embedded `stdio`. | Over-size response (SSE and JSON), redirect, slow daemon, daemon stopped mid-call: stderr reason, exit 1, stdout protocol-only; a cancellation, a `ping` and a second call during a running call reach the daemon at once. |
+| Proxy | Each response body capped at 8 MiB + 64 KiB and each SSE event too (`MaxEventSize`): either bound alone leaves one reply type unbounded; 5 s to connect; 3 min per request; at most 8 requests written at once (a ninth gets `-32001`); no retries, no redirects, no proxy; stdio frame bounds as embedded `stdio`. | Over-size response (SSE and JSON), redirect, slow daemon, daemon stopped mid-call: stderr reason, exit 1, stdout protocol-only; a cancellation, a `ping` and a second call during a running call reach the daemon at once. |
 | Token file | Read at most 128 bytes; exact format only. | 129-byte file and malformed contents refused with the remedy, unchanged. |
 | Stop | HTTP step: at most 5 s (listener, sessions, handlers). Owner: 10 s from `BeginStop`, unchanged. Whole `serve` stop: 15 s (`serveShutdownTimeout`); past it, exit 1 and "shutdown timed out", cleanup not abandoned. | A stop with an idle daemon finishes in under 10 s with exit 0; a handler that ignores cancellation: the `http` step returns at 5 s, the owner still gets its full 10 s, exit 0 if both finish within 15 s. |
 
@@ -188,6 +196,8 @@ pull request. Record unrun controls as not verified in `verification.md`.
   401.
 - Batch body, two messages, deep nesting, duplicate keys, a 65 KiB non-send call, a 513 KiB send call: refused before
   the SDK, nothing sent or written.
+- A request before a successful `initialize`, after each refused `initialize` variant, and a `_meta` protocol
+  version on each method, over `stdio` and HTTP: refused, the SDK error latch quiet, the process running.
 - Send and download over HTTP and `--connect` with an empty `send_allowed_recipients` and with
   `media_download_enabled = false`: denied as over `stdio`, nothing sent, fetched or written; rate limits counted
   across sessions.

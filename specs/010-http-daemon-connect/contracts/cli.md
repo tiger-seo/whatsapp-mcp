@@ -32,9 +32,13 @@ whatsapp-mcp stdio --connect http://127.0.0.1:8000/mcp [--data-dir <dir>]
   else: exit 2, stdout empty.
 - Reads the token from `<data dir>/http-token` (same checks as `serve`; absent: exit 1, "no token: start `serve`
   first"). Never takes the lock, opens the store or creates the data directory.
-- Relays MCP messages between stdin/stdout and the daemon, unchanged, except: `server/discover` is answered by the
-  relay with `-32601` (message `request failed`) and not sent; a `503` from the daemon becomes a `-32001` retryable
-  error for that request. Requests are written concurrently, so a cancellation, a `ping` or a second call is not
+- Relays MCP messages between stdin/stdout and the daemon, unchanged, except that the relay itself answers, and
+  does not send: `server/discover` (`-32601`, message `method not found`); a request whose `_meta` names a protocol
+  version (`-32602`, `invalid parameters`); before `initialize` has created the daemon session, `ping` (empty
+  result) and every other request (`-32600`, `invalid request`), with notifications dropped; and a request that
+  arrives while eight are being written (`-32001`, retryable). A `503` from the daemon also becomes a `-32001`
+  error for that request. A second `initialize` after one that was answered with an error ends the relay with
+  exit 1. Requests other than `initialize` are written concurrently, so a cancellation, a `ping` or a second call is not
   held back by a running call. stdout carries protocol messages only; diagnostics go to stderr. Input frames: 64 KiB,
   512 KiB for a send call; output frames 8 MiB.
 - Settings that only apply to an embedded session (send, download, ffmpeg, retention), when set by flag or
@@ -44,6 +48,14 @@ whatsapp-mcp stdio --connect http://127.0.0.1:8000/mcp [--data-dir <dir>]
   over-size response or a non-loopback peer: stderr reason, exit 1. No fallback to an embedded session, no retry.
 
 ## `whatsapp-mcp stdio` (embedded, unchanged otherwise)
+
+The protocol is the `initialize` handshake only, up to 2025-11-25 (today 2026-07-28 is also offered):
+
+| Request | Reply |
+| --- | --- |
+| `server/discover` | `-32601` `method not found` |
+| `_meta` names a protocol version, any method | `-32602` `invalid parameters` |
+| Before a successful `initialize`: anything but `initialize` and `ping` | `-32600` `invalid request` |
 
 On `lock_held` the message adds: "If `serve` is running, use `stdio --connect http://<listen>/mcp`. Do not kill the
 holder: an unclean stop needs offline recovery."

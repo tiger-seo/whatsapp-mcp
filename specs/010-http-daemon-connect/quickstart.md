@@ -16,11 +16,13 @@ the [command contract](contracts/cli.md) and the [data model](data-model.md).
 ```text
 gofmt -l .
 go vet ./...
+go mod verify
 go build ./cmd/whatsapp-mcp
 go test ./internal/token ./internal/config ./internal/mcp ./cmd/whatsapp-mcp -count=1
 go test ./... -count=1 -timeout 30m
 for t in windows/amd64 linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do GOOS=${t%/*} GOARCH=${t#*/} go build -o /dev/null ./cmd/whatsapp-mcp; done
 go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+go vet ./internal/wa/testdata/cmd/session-check   # also test and build it
 ```
 
 Record each command, date, count and exit code in `verification.md`.
