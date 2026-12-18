@@ -1,0 +1,47 @@
+# Temporary: native Linux and macOS runs of the feature 010 feasibility probes, which live under testdata and so are
+# skipped by the ./... sweep in ci.yml. Remove this file once the results are recorded.
+name: feasibility-010
+
+on:
+  push:
+    branches: [010-http-daemon-connect]
+
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: "0"
+
+jobs:
+  probes:
+    name: probes (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: probes
+        shell: bash
+        run: |
+          B=./specs/010-http-daemon-connect/testdata/feasibility
+          echo "commit=$(git rev-parse HEAD) date=$(date -u +%FT%TZ) native=$(uname -srm) $(go version)"
+          failed=0
+          run() {
+            status=0
+            "$@" || status=$?
+            echo "exit=$status command: $*"
+            [ "$status" -eq 0 ] || failed=1
+          }
+          run go vet $B/router $B/admission $B/stop $B/relay $B/latch $B/harness
+          run go test -count=1 -p 1 -v $B/router $B/admission $B/stop $B/relay $B/latch
+          run go test -count=20 $B/router
+          run go test -count=20 $B/admission
+          run go test -count=10 $B/relay
+          run go test -count=5 $B/stop
+          run go test -count=2 $B/latch
+          exit "$failed"
