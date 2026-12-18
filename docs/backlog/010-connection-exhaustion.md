@@ -12,7 +12,7 @@ fail.
 
 ## Cause
 
-The daemon allows 16 connections and closes a new one when all are taken, before it can know whether the caller has the
+The daemon allows 128 connections (16 when the review ran) and closes a new one when all are taken, before it can know whether the caller has the
 token. A `--connect` relay needs a new connection for its ping, so a quiet relay ends too.
 
 ## Fix
@@ -22,4 +22,4 @@ never dropped. A retry in the relay is not enough on its own: after a reset it c
 
 ## Review trigger
 
-Before the first release, or a report of `serve` refusing connections.
+Before the next tagged release that includes `serve`, or a report of `serve` refusing connections.

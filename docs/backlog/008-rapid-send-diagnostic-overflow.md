@@ -33,5 +33,6 @@ A real client that pipelines more calls than standard error drains would lose it
 
 ## Review trigger
 
-The next failure of this test, a report of a stdio session closing after refused calls, or before the first release
-that offers sending.
+The next failure of this test, a report of a stdio session closing after refused calls, or before the next tagged
+release that includes `serve` (the owner accepted the risk for feature 010 on 2026-12-18; over `serve` it stops the
+daemon for every session).

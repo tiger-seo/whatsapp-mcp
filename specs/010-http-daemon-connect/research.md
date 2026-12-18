@@ -92,7 +92,8 @@ the token from `serve` at startup: mixes the secret into logs.
 
 ## R4. Bounds
 
-**Decision**: Fixed values, for owner review in the plan's [budget table](plan.md#resource-budgets): 16 open
+**Decision**: Fixed values from the plan's [budget table](plan.md#resource-budgets), approved by the owner on
+2026-12-18: 128 open
 connections, 16 KiB of request headers, 5 s to read headers, 15 s to read a body, 64 KiB / 512 KiB bodies (as
 `stdio` frames), 8 MiB per response message (the stdio output bound, checked before encoding), a write timeout of
 2 min 45 s (the 15 s body read, the send deadline of 2 min 15 s and 15 s margin: Go's write timeout starts when the request headers have been read), 60 s keep-alive idle, 8 open sessions, 10 min session
@@ -106,9 +107,17 @@ idle timeout reclaims sessions whose client vanished without `DELETE`. It counts
 a sweep adds one to each session with no request in flight and the tenth closes it. Any authenticated request that
 names the session resets the count, one refused with `503` at the in-flight check included, so a busy daemon does not
 expire a live session; so time a machine is suspended counts as at most one minute and waking it does not expire a live relay's
-session (not verified on a real suspend). The in-flight limit is below the 16-connection limit on purpose: each
-HTTP/1.1 connection carries one request at a time, so a limit of 16 could never be reached. It counts requests only,
-so that a cancellation is never refused. Per-request refusal logs would let any local
+session (not verified on a real suspend). The in-flight limit is below the connection limit, or it could never
+be reached: each HTTP/1.1 connection carries one request at a time. It counts requests only, so that a cancellation
+is never refused.
+
+The connection limit must not be reachable by the daemon's own relays at their designed load, because a connection
+closed at accept ends a relay (design review round 5: with 16, the idle keep-alive connections of about eight relays
+filled it). A relay needs at most 10 connections at once (8 request writes, its ping, and one for `initialize`, a
+notification or `DELETE`, which the reading goroutine sends one at a time), so it caps its transport at 10, keeps at
+most 2 idle and closes them after 30 s. Eight sessions then use at most 80 of 128. The limit bounds body memory at
+128 × 512 KiB, which only a token holder can send, because the token is checked before the body is read. A direct
+HTTP client with the token chooses its own connection count and is not held to the cap. Per-request refusal logs would let any local
 process fill the log; a per-minute summary keeps the evidence.
 
 **Alternatives considered**: Settings for these values: no current need (Principle IX). No write timeout: violates
@@ -147,7 +156,7 @@ with these exceptions found by feasibility F4 and the design review of 2026-12-1
   session on a duplicate). At most one is outstanding; its reply, an error such as `busy` included, is not written
   to stdout. It does not take one of the eight write slots. After a `503` the next ping follows in 1 minute. The relay's
   HTTP transport closes an idle connection after 30 s, before the daemon's 60 s, so it does not reuse a connection the
-  daemon is closing. Stdin EOF with a ping outstanding still exits 0. Any other failure of a ping ends the relay, so a stopped daemon is reported without
+  daemon is closing. It opens at most 10 connections and keeps at most 2 idle (R4). Stdin EOF with a ping outstanding still exits 0. Any other failure of a ping ends the relay, so a stopped daemon is reported without
   waiting for the next call. Without the ping, a desktop assistant that paused for 10 minutes would lose the server:
   its next call would get `404`, the relay would exit, and a stdio client need not start it again (design review
   round 3).
@@ -193,7 +202,7 @@ bounded and reads do not need it, but the bind must still precede the connect; t
 
 The owner accepted these on 2026-12-18; the clients not tried stay unverified.
 
-- **Connection exhaustion** (design review round 4): a local process without the token can open all 16 connections
+- **Connection exhaustion** (design review round 4): a local process without the token can open all 128 connections
   and reopen each one as the 5 s header timeout closes it. New connections are then closed at accept, so requests
   fail, and a `--connect` relay, a quiet one included because its ping needs a new connection, exits 1 and stays
   down until its client starts it again. No data or account access. Not taken: dropping the oldest unauthenticated
@@ -211,8 +220,8 @@ The owner accepted these on 2026-12-18; the clients not tried stay unverified.
   16-record mandatory diagnostics queue; a failed delivery latches `Diagnostics.failed`, closes the session and wakes
   `runShell`, which stops the process (`docs/backlog/008-rapid-send-diagnostic-overflow.md`,
   `internal/mcp/diagnostics.go` `failLocked`). With several sessions this stops the daemon for all clients.
-  This feature does not change that behaviour; the backlog item's review trigger ("before the first release that
-  offers sending") still applies, and this plan adds `serve` to its scope.
+  This feature does not change that behaviour; the backlog item is revisited before the next tagged release that
+  includes `serve` (owner, 2026-12-18), and this plan adds `serve` to its scope.
 - **SDK internal error latch**: as in `stdio`, an SDK internal error stops the process (exit 1), and over HTTP it ends
   every session. Only authenticated traffic reaches the SDK. Feasibility F5 (2026-12-17) found: none of 47 single
   authenticated inputs fires it, because the guard answers every duplicate, out-of-order or malformed message

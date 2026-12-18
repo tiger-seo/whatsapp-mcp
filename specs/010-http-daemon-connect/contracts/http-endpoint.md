@@ -15,7 +15,7 @@ SDK, a tool, the store or the account.
 
 | # | Check | Refusal |
 | --- | --- | --- |
-| 1 | Connection slot free (16) | Connection closed at accept, nothing read. |
+| 1 | Connection slot free (128) | Connection closed at accept, nothing read. |
 | 2 | `Host` is `localhost`, `127.x.y.z` or `[::1]`, with the listening port; no `Origin` header | `403`, plain text `forbidden`. |
 | 3 | Exactly one `Authorization` header, scheme `Bearer` (case-insensitive), value equal to the token (constant time) | `401`, `WWW-Authenticate: Bearer`, plain text `unauthorized`. |
 | 4 | Path is `/mcp` | `404`, plain text `not found`. |
@@ -28,8 +28,8 @@ SDK, a tool, the store or the account.
 Refusal bodies are fixed short texts; they never echo a header, the path, the body or the token. A refusal before
 authentication (checks 2 and 3) also sets `Connection: close`.
 
-The router reads and checks the body (check 7) before the session and in-flight checks (8 and 9). The 16-connection
-limit bounds that memory, at most 16 × 512 KiB. A request in a session that has not finished `initialize` passes to
+The router reads and checks the body (check 7) before the session and in-flight checks (8 and 9). The connection
+limit bounds that memory, at most 128 × 512 KiB. A request in a session that has not finished `initialize` passes to
 the session's guard, which answers it as over `stdio` ([research R9](../research.md#r9-one-protocol-handshake-on-every-transport)):
 any request other than `initialize` and `ping` gets `-32600` `invalid request`, so a failed `initialize` cannot
 lead to an SDK error that stops the process. Such a session cannot be initialized again (check 8); it ends on
