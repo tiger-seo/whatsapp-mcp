@@ -77,6 +77,64 @@ Two things the tasks did not ask for:
 - Existing guard tests got the `initialize` preamble, and the two tests that called `Subscribe` now expect
   `method not found`, as T037 says. No other assertion changed.
 
+## Implementation: User Story 1 (T013-T022)
+
+2026-12-18, working tree on top of `5701c1f` (not committed at the time of the runs), Windows 10 amd64, Go 1.27.4,
+`CGO_ENABLED=0`, synthetic data and the simulated account only; no real account.
+
+Before the implementation, `go test ./cmd/whatsapp-mcp -run '^TestServe' -count=1 -v -timeout 8m`: exit 1, 110 s.
+Top level 5 failed and 1 skipped (Unix signals); subtests 6 passed, 10 failed, 1 skipped (Unix file mode). Each
+failure was `serve is not listening` or `serve did not refuse within 5s`, against the owner-only `serve`. The HTTP
+tests were not run against the placeholder router by this run.
+
+| Command | Result |
+| --- | --- |
+| `gofmt -l .` | no output, exit 0 |
+| `go vet ./...` | exit 0 |
+| `go mod verify` | `all modules verified`, exit 0 |
+| `go build ./cmd/whatsapp-mcp` | exit 0 |
+| `go build -o /dev/null ./cmd/whatsapp-mcp` for windows/amd64, linux/amd64, linux/arm64, darwin/amd64, darwin/arm64 | exit 0 each |
+| `go vet ./cmd/whatsapp-mcp ./internal/mcp` for linux/amd64 and darwin/arm64 | exit 0, 0 |
+| `go vet`, `go test -count=1`, `go build -o /dev/null` of `./internal/wa/testdata/cmd/session-check` | exit 0, 0, 0 |
+| `go test ./... -count=1 -timeout 30m` | exit 0: 12 packages `ok` with tests, `media/downloadapi` without tests to run, `media/sendapi` without test files; `cmd` 335 s, `mcp` 353 s, `store` 394 s, `wa` 177 s |
+| `WA_MEASURE=1 go test ./cmd/whatsapp-mcp -run '^TestServeStop(WithACallInFlight\|WithAHandlerThatIgnoresCancellation\|WhileTheAccountHoldsASend)$' -count=1 -v -timeout 15m` | exit 0, 302 s: 50 consecutive stops of each of the three kinds and the one `stdio` reference passed, none failed or skipped |
+| `go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...` | **exit 1**: GO-2026-7052, -7051, -7049 and -7038, all in the Go 1.27.4 standard library, fixed in 1.27.5 |
+| `git ls-files --eol`, new files included | no `w/crlf` |
+| WSL2 (kernel 5.15.90.1, linux/amd64, Go 1.27.4; not native Linux): `go test -p 1 ./internal/mcp ./cmd/whatsapp-mcp -count=1 -timeout 20m -v -run "HTTP\|^TestServe\|^TestProcess\|^TestShell\|^TestMCPStdioDeviceFault\|^TestMCPStoreFailureShutdown\|^TestDownloadNever\|^TestConnect\|^TestRefusalSummary"` | exit 0: 76 top-level tests and 112 subtests passed, none failed or skipped, the Unix signal and file mode cases of `serve` included; a stalled reader ends its session at 10 s here too |
+
+`govulncheck` names traces through the new server. Those into `net/http`'s HTTP/2 code need HTTP/2, which a server
+without TLS and without `Protocols` set does not speak. The `encoding/json` finding (GO-2026-7038) is in code that
+reads and writes MCP messages; over HTTP it is behind the token. The toolchain was not changed.
+
+### What the tests observed
+
+- A client that stops reading a large reply: on Windows the reply write blocked and the guard ended that session at
+  the 10 s tool deadline; another session was served. Cancelled and dropped requests keep their session.
+- A burst of denials and tool errors against a slow stderr failed the diagnostics (`failed=true`), the known
+  behaviour of `docs/backlog/008-rapid-send-diagnostic-overflow.md`; the `initialize`/`DELETE` loop did not.
+- Stop with a held send: `serve` and embedded `stdio` both leave 0 chats and 0 messages (the outcome is unknown, so
+  nothing is recorded). The send ends at once, because the stop signal also cancels the context the owner was
+  started with, so the owner begins its own stop beside the `http` step. `stdio` does the same.
+- The 5 s bound of the `http` step was exercised with a local read that ignores cancellation, not with a send.
+
+### Judgement calls
+
+- `serve` keeps plain-text `slog` logs and plain-text startup errors, as before this change; only the MCP server's
+  records, the HTTP lines and terminal faults go through a bounded diagnostics instance. Research R6 says "the same
+  diagnostics on stderr" as `stdio`. So a `serve` whose stderr blocks can block its ordinary logging, as it could
+  before. The owner has not decided this.
+- T016 asked for `internal/wasim`. `serve_test.go` uses the real owner with transports that refuse and count every
+  dial instead; the owner accepted this on 2026-12-18. T022 uses `wasim`.
+- Existing tests changed, because `serve` now listens and offers the tools:
+  - a `--listen` address of its own for each `serve` start;
+  - `serve` watches the tool store and the device fault like `stdio` (`TestMCPStoreFailureShutdown`,
+    `TestMCPStdioDeviceFault`, both now expect exit 1);
+  - `TestDownloadNotAvailableOutsideEmbeddedStdio` is now
+    `TestDownloadNeverRunsFromStandardInputOfServeOrConnect` and no longer expects `serve` to prepare no downloads
+    directory;
+  - `TestProcessUnpairedShellsHaveNoTCPListener` is now `TestProcessUnpairedShellsOpenOnlyTheAskedListener`.
+- Production code changed for a test: `newSDKLatch` in `cmd/whatsapp-mcp/toolwiring.go`.
+
 ## Owner decisions
 
 Raised by the design reviews of 2026-12-17 and 2026-12-18. The owner (`tiger-seo`) decided on 2026-12-18; recorded in
@@ -106,4 +164,6 @@ above, and for an approval of the values: the owner approved the plan's budget t
 - Native Linux: nothing after the design review. The WSL2 run below covers three packages only, not `internal/mcp`.
 - The token publish on btrfs, XFS and ZFS, and on a file system without the no-replace rename (only the error mapping
   is tested).
-- No HTTP listener, `serve` endpoint, relay or `token` command exists yet.
+- The relay (`stdio --connect`) and the `token` command do not exist yet.
+- `serve` with a real client (n8n, a desktop assistant) or a real account.
+- No race detector run: the gates use `CGO_ENABLED=0`.
