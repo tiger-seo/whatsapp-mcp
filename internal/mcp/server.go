@@ -159,6 +159,9 @@ func (s *Server) Connect(ctx context.Context, transport sdk.Transport) (*ServerS
 
 func (s *ServerSession) InitializeParams() *sdk.InitializeParams { return s.sdk.InitializeParams() }
 
+// end stops the session without waiting for its work, which Wait does.
+func (s *ServerSession) end() { _ = s.guard.Close() }
+
 // Stopped signals end of admission, not completion of handler work.
 func (s *ServerSession) Stopped() <-chan struct{} { return s.guard.done }
 
