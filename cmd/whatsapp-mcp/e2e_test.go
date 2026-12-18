@@ -230,7 +230,7 @@ func TestProcessPairUsesSyntheticOwner(t *testing.T) {
 func TestProcessSingleInstance(t *testing.T) {
 	dir := privateDir(t)
 	env := childEnv()
-	holder := start(t, false, env, "serve", "--data-dir", dir)
+	holder := start(t, false, env, withListen(t, "serve", "serve", "--data-dir", dir)...)
 	holder.waitFor(t, "serve: connection owner running", 10*time.Second)
 	held := fmt.Sprintf("another whatsapp-mcp (PID %d) is using the data directory %s", holder.cmd.Process.Pid, dir)
 
@@ -289,7 +289,7 @@ func TestProcessStdoutStaysEmpty(t *testing.T) {
 
 func testStopSignal(t *testing.T, sig, reason string) {
 	dir := privateDir(t)
-	p := start(t, false, childEnv(), "serve", "--data-dir", dir)
+	p := start(t, false, childEnv(), withListen(t, "serve", "serve", "--data-dir", dir)...)
 	p.waitFor(t, "serve: connection owner running", 10*time.Second)
 	if err := sendStop(p.cmd.Process, sig); err != nil {
 		t.Fatalf("sending %s: %v", sig, err)
@@ -368,7 +368,7 @@ func TestProcessUnpairedShellsStayOffline(t *testing.T) {
 	for _, kind := range []string{"stdio", "serve"} {
 		t.Run(kind, func(t *testing.T) {
 			dir := privateDir(t)
-			p := start(t, true, env, kind, "--data-dir", dir)
+			p := start(t, true, env, withListen(t, kind, kind, "--data-dir", dir)...)
 			p.waitOwner(t)
 			// Give any unsolicited connection attempt a realistic window to show up.
 			deadline := time.Now().Add(2 * time.Second)

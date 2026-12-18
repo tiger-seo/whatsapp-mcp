@@ -334,19 +334,6 @@ func reportStorageFailure(owner wa.Owner, s *streams) bool {
 	}
 }
 
-// waitShell waits for the first of the lifecycle's stop and the owner's terminal signal. A terminal signal
-// requests the normal stop.
-func waitShell(lc *lifecycle, oh *ownerHandle) {
-	if oh != nil {
-		select {
-		case <-lc.ctx.Done():
-		case <-oh.owner.Terminal():
-			lc.requestStop("message storage failed")
-		}
-	}
-	<-lc.ctx.Done()
-}
-
 // pairingFlow runs the pair journey and reports whether it succeeded. Pair exits successfully only
 // with the durable identity plus a confirmed connection; every other outcome is a failure exit.
 func pairingFlow(lc *lifecycle, oh *ownerHandle, logger *slog.Logger, s *streams) bool {
@@ -494,14 +481,6 @@ func warnPendingRepairs(owner wa.Owner, s *streams) {
 	}
 }
 
-func runServe(cmd *command, args []string, s *streams) int {
-	return runShell("serve", cmd, args, s, func(ctx context.Context, lc *lifecycle, logger *slog.Logger, st *store.Store, s *streams, from *wa.LIDCursor) (*ownerHandle, bool) {
-		oh, failed := attachOwner("serve", lc, logger, st, s, from)
-		waitShell(lc, oh)
-		return oh, failed
-	})
-}
-
 var openStdioDownloads = media.OpenDownloads
 
 func runStdio(cmd *command, args []string, s *streams) int {
@@ -509,7 +488,7 @@ func runStdio(cmd *command, args []string, s *streams) int {
 	local := *s
 	local.diagnostics = mcp.NewDiagnostics(s.stderr, slog.LevelInfo)
 	s = &local
-	return runShell("stdio", cmd, args, s, func(ctx context.Context, lc *lifecycle, logger *slog.Logger, st *store.Store, s *streams, from *wa.LIDCursor) (*ownerHandle, bool) {
+	return runShell("stdio", cmd, args, s, nil, func(ctx context.Context, lc *lifecycle, logger *slog.Logger, st *store.Store, s *streams, from *wa.LIDCursor) (*ownerHandle, bool) {
 		tools, oh, failed := startTools("stdio", ctx, lc, logger, st, s, from)
 		if tools == nil {
 			return oh, failed
@@ -597,14 +576,18 @@ func newSendService(cfg *config.Config, st *store.Store, owner wa.Owner, dirs []
 // request, then shuts down. The signal handler is installed before anything else, so an early signal
 // still releases what was taken. The body's result makes a start failure an unsuccessful exit; a message-storage
 // failure is reported after the stop and is an unsuccessful exit too.
-func runShell(kind string, cmd *command, args []string, s *streams, body func(context.Context, *lifecycle, *slog.Logger, *store.Store, *streams, *wa.LIDCursor) (*ownerHandle, bool)) (result int) {
+//
+// prepare, when given, runs once the store is open and before the run marker is checked. It reports its own
+// failure.
+func runShell(kind string, cmd *command, args []string, s *streams, prepare func(*lifecycle, *slog.Logger, *streams) bool, body func(context.Context, *lifecycle, *slog.Logger, *store.Store, *streams, *wa.LIDCursor) (*ownerHandle, bool)) (result int) {
 	handler := slog.Handler(slog.NewTextHandler(s.stderr, nil))
 	if s.diagnostics != nil {
 		handler = s.diagnostics.Handler()
 	}
 	lc := lifecycleFactory(slog.New(handler))
 	defer lc.close()
-	if d := s.diagnostics; d != nil {
+	diagnostics := s.toolDiagnostics()
+	if d := diagnostics; d != nil {
 		lc.keepSignalsDuringCleanup = true
 		observed := make(chan struct{})
 		if d.Failed() {
@@ -652,9 +635,9 @@ func runShell(kind string, cmd *command, args []string, s *streams, body func(co
 		return code
 	}
 	lc.addStoreStop(st.Close, st.Quiesced())
-	if kind == "stdio" {
+	if diagnostics != nil {
 		failed := toolStoreFailureSignal(st)
-		report := sync.OnceFunc(func() { s.diagnostics.ReportTerminal(mcp.TerminalToolStore) })
+		report := sync.OnceFunc(func() { diagnostics.ReportTerminal(mcp.TerminalToolStore) })
 		select {
 		case <-failed:
 			report()
@@ -688,6 +671,11 @@ func runShell(kind string, cmd *command, args []string, s *streams, body func(co
 	if lc.ctx.Err() != nil {
 		return lc.shutdown()
 	}
+	s.config = cfg
+	if prepare != nil && !prepare(lc, logger, s) {
+		lc.shutdown()
+		return exitError
+	}
 	state, _, err := st.RunGuard(lc.ctx)
 	if err != nil || state != "clean" {
 		if s.diagnostics != nil {
@@ -705,13 +693,12 @@ func runShell(kind string, cmd *command, args []string, s *streams, body func(co
 		// is not started with a cancelled context.
 		return lc.shutdown()
 	}
-	s.config = cfg
 	oh, failed := body(lc.ctx, lc, logger, st, s, from)
 	lc.requestStop("shell finished")
 	<-lc.ctx.Done()
 	code = lc.shutdown()
-	if kind == "stdio" && oh != nil && oh.owner.Health().StorageFault {
-		s.diagnostics.ReportTerminal(mcp.TerminalDevice)
+	if diagnostics != nil && oh != nil && oh.owner.Health().StorageFault {
+		diagnostics.ReportTerminal(mcp.TerminalDevice)
 		failed = true
 	}
 	if oh != nil && reportStorageFailure(oh.owner, s) {
@@ -768,7 +755,7 @@ func attachOwner(kind string, lc *lifecycle, logger *slog.Logger, st *store.Stor
 	stopOwner := oh.stopStep()
 	lc.addStop("owner", func(ctx context.Context) error {
 		err := stopOwner(ctx)
-		if kind != "stdio" || !oh.owner.Health().StorageFault || err != nil {
+		if !oh.owner.Health().StorageFault || err != nil {
 			reportShellStop(kind, oh.owner, err, s)
 		}
 		return err
@@ -826,6 +813,9 @@ func loadStartup(cmd *command, args []string, s *streams) (cfg *config.Config, l
 		s.diagnostics.SetLevel(cfg.LogLevel)
 		logger = slog.New(s.diagnostics.Handler())
 	} else {
+		if s.audit != nil {
+			s.audit.SetLevel(cfg.LogLevel)
+		}
 		logger = slog.New(slog.NewTextHandler(s.stderr, &slog.HandlerOptions{Level: cfg.LogLevel, ReplaceAttr: utcTime}))
 		slog.SetDefault(logger)
 	}

@@ -200,7 +200,7 @@ func TestDownloadStdioNativePipes(t *testing.T) {
 	}
 }
 
-func TestDownloadNotAvailableOutsideEmbeddedStdio(t *testing.T) {
+func TestDownloadNeverRunsFromStandardInputOfServeOrConnect(t *testing.T) {
 	previous := newOwner
 	t.Cleanup(func() { newOwner = previous })
 	owner := &downloadStdioOwner{scriptedOwner: newScriptedOwner()}
@@ -209,13 +209,14 @@ func TestDownloadNotAvailableOutsideEmbeddedStdio(t *testing.T) {
 	newOwner = func(ownerDeps) (*ownerHandle, error) { return &ownerHandle{owner: owner}, nil }
 	dir := privateDir(t)
 	var out, stderr bytes.Buffer
-	// serve currently has no MCP endpoint; it must neither answer tools/list nor prepare a downloads root.
+	// serve offers its tools over HTTP only: it neither reads standard input nor answers on standard output.
 	list := `{"jsonrpc":"2.0","id":2,"method":"tools/list"}` + "\n"
-	_ = run([]string{"serve", "--data-dir", dir, "--media-download-enabled=true"}, strings.NewReader(list), &out, &stderr, nil)
+	args := withListen(t, "serve", "serve", "--data-dir", dir, "--media-download-enabled=true")
+	_ = run(args, strings.NewReader(list), &out, &stderr, nil)
 	if !owner.scriptedOwner.started.Load() || owner.requestN.Load() != 0 || out.Len() != 0 {
-		t.Fatalf("unexpected serve behavior: %s", out.String())
+		t.Fatalf("unexpected serve behavior: %s\n%s", out.String(), stderr.String())
 	}
-	wantAbsent(t, filepath.Join(dir, "downloads"))
+	dir = privateDir(t)
 	// Proxy is not implemented yet: refusing the flag must not fall back to embedded stdio.
 	newOwner = func(ownerDeps) (*ownerHandle, error) {
 		t.Fatal("--connect fell back to embedded stdio")

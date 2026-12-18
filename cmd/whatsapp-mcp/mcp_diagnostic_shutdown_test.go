@@ -183,7 +183,7 @@ func TestStdioDiagnosticPrelatched(t *testing.T) {
 	cmd := commands()[0]
 	var output bytes.Buffer
 	s := &streams{stdin: strings.NewReader(""), stdout: &output, stderr: brokenDiagnosticSink{}, diagnostics: d}
-	code := runShell("stdio", cmd, []string{"--data-dir", privateDir(t)}, s, func(_ context.Context, _ *lifecycle, _ *slog.Logger, _ *store.Store, _ *streams, _ *wa.LIDCursor) (*ownerHandle, bool) {
+	code := runShell("stdio", cmd, []string{"--data-dir", privateDir(t)}, s, nil, func(_ context.Context, _ *lifecycle, _ *slog.Logger, _ *store.Store, _ *streams, _ *wa.LIDCursor) (*ownerHandle, bool) {
 		t.Error("owner body started after diagnostic failure")
 		return nil, true
 	})

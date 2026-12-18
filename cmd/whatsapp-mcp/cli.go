@@ -25,8 +25,18 @@ type streams struct {
 	stderr      io.Writer
 	environ     []string
 	diagnostics *mcp.Diagnostics
+	// audit is the bounded sink of a command whose log stays text: it takes only the MCP server's own records.
+	audit *mcp.Diagnostics
 	// config is the loaded configuration of a long-running command, set before its body runs.
 	config *config.Config
+}
+
+// toolDiagnostics is where the records of the MCP server and its faults go, and nil for a command without one.
+func (s *streams) toolDiagnostics() *mcp.Diagnostics {
+	if s.diagnostics != nil {
+		return s.diagnostics
+	}
+	return s.audit
 }
 
 type command struct {
@@ -40,7 +50,7 @@ type command struct {
 func commands() []*command {
 	return []*command{
 		{name: "stdio", help: "MCP over stdio, for Claude Desktop and Cursor", flags: true, run: runStdio},
-		{name: "serve", help: "Daemon: MCP over HTTP at /mcp", flags: true, run: runServe},
+		{name: "serve", help: "Daemon: MCP over HTTP at /mcp, with the token in <data dir>/http-token", flags: true, run: runServe},
 		{name: "pair", help: "Pair this device with a terminal QR code", flags: true, run: runPair},
 		{name: "status", help: "Print connection, login and version state", flags: true, run: runStatus},
 		{name: "version", help: "Print build information", run: runVersion},

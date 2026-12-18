@@ -49,7 +49,8 @@ type ingestShellRun struct {
 func startIngestShell(t *testing.T, kind string, stdin io.Reader, dir string) *ingestShellRun {
 	t.Helper()
 	r := &ingestShellRun{done: make(chan int, 1)}
-	go func() { r.done <- run([]string{kind, "--data-dir", dir}, stdin, &r.stdout, &r.stderr, nil) }()
+	args := withListen(t, kind, kind, "--data-dir", dir)
+	go func() { r.done <- run(args, stdin, &r.stdout, &r.stderr, nil) }()
 	return r
 }
 

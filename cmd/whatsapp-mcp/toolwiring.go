@@ -51,12 +51,12 @@ func startTools(kind string, ctx context.Context, lc *lifecycle, logger *slog.Lo
 	if oh.owner.Health().StorageFault {
 		return nil, oh, true
 	}
-	latch := mcp.NewSDKErrorLatch()
-	server := mcp.NewServer(latch, s.diagnostics)
+	latch := newSDKLatch()
+	server := mcp.NewServer(latch, s.toolDiagnostics())
 	server.RegisterReadTools(stdioToolReader(st))
 	sender, err := newSendService(cfg, st, oh.owner, dirs)
 	if err != nil {
-		s.diagnostics.ReportHuman(mcp.HumanStartupFailure, 0)
+		s.toolDiagnostics().ReportHuman(mcp.HumanStartupFailure, 0)
 		return nil, oh, true
 	}
 	server.RegisterSendTools(sender, sendClock)
@@ -66,3 +66,6 @@ func startTools(kind string, ctx context.Context, lc *lifecycle, logger *slog.Lo
 	server.RegisterDownloadTool(downloads)
 	return &toolServing{server: server, latch: latch, deviceWake: deviceWake, release: release}, oh, false
 }
+
+// Tests replace this to report an internal error of the SDK, which no request can cause.
+var newSDKLatch = mcp.NewSDKErrorLatch

@@ -479,7 +479,7 @@ func TestMCPStdioOfflineRead(t *testing.T) {
 }
 
 func TestMCPStdioDeviceFault(t *testing.T) {
-	for _, name := range []string{"preexisting", "wake", "owner_drain", "serve_unchanged"} {
+	for _, name := range []string{"preexisting", "wake", "owner_drain", "serve"} {
 		t.Run(name, func(t *testing.T) {
 			owner := &storeFailureOwner{heldOwner: newHeldOwner(), stopping: make(chan struct{})}
 			fault := func() {
@@ -511,11 +511,12 @@ func TestMCPStdioDeviceFault(t *testing.T) {
 			var stderr strings.Builder
 			done := make(chan int, 1)
 			kind := "stdio"
-			if name == "serve_unchanged" {
+			if name == "serve" {
 				kind = "serve"
 			}
+			args := withListen(t, kind, kind, "--data-dir", dir, "--log-level", "error")
 			go func() {
-				done <- run([]string{kind, "--data-dir", dir, "--log-level", "error"}, p.stdin, p.stdout, &stderr, nil)
+				done <- run(args, p.stdin, p.stdout, &stderr, nil)
 			}()
 			defer func() { owner.complete(); p.close(); signals <- os.Interrupt; awaitStdio(t, done, "command cleanup") }()
 			awaitStdio(t, ready, "owner start")
@@ -525,9 +526,8 @@ func TestMCPStdioDeviceFault(t *testing.T) {
 				fault() // Callback runs under the owner mutex, just as in production.
 			case "owner_drain":
 				_ = p.input.Close()
-			case "serve_unchanged":
-				fault()
-				signals <- os.Interrupt
+			case "serve":
+				fault() // The daemon stops by itself, as stdio does.
 			}
 			awaitStdio(t, owner.stopping, "normal owner stop")
 			if name == "owner_drain" {
@@ -536,11 +536,8 @@ func TestMCPStdioDeviceFault(t *testing.T) {
 			owner.complete()
 			code := awaitStdio(t, done, "fault exit")
 			done <- code
-			if kind == "stdio" && (code != exitError || !strings.Contains(stderr.String(), "category=device_failure")) {
-				t.Fatalf("stdio fault exit=%d stderr=%q", code, stderr.String())
-			}
-			if kind == "serve" && code != exitOK {
-				t.Fatalf("serve exit=%d", code)
+			if code != exitError || !strings.Contains(stderr.String(), "category=device_failure") {
+				t.Fatalf("%s fault exit=%d stderr=%q", kind, code, stderr.String())
 			}
 			owner.mu.Lock()
 			subs := len(owner.subs)

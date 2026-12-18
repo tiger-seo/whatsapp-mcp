@@ -33,7 +33,7 @@ func TestMCPStoreFailureShutdown(t *testing.T) {
 			latch := make(chan struct{})
 			var once sync.Once
 			fail := func() { once.Do(func() { close(latch) }) }
-			if name == "prelatched" || name == "serve" {
+			if name == "prelatched" {
 				fail()
 			}
 			opened := make(chan *store.Store, 1)
@@ -90,14 +90,12 @@ func TestMCPStoreFailureShutdown(t *testing.T) {
 					t.Fatal("owner did not start")
 				}
 				switch name {
-				case "running":
+				case "running", "serve":
 					fail() // Keep stdin open: only the latch can stop the command.
 				case "eof_race":
 					go fail()
 					_ = streams.input.Close()
 					<-latch
-				case "serve":
-					lc.requestStop("normal stop")
 				default:
 					_ = streams.input.Close()
 				}
@@ -123,7 +121,7 @@ func TestMCPStoreFailureShutdown(t *testing.T) {
 			code := r.wait(t)
 			r.done <- code
 			want := exitError
-			if name == "normal_eof" || name == "serve" {
+			if name == "normal_eof" {
 				want = exitOK
 			}
 			if code != want || r.stdout.String() != "" {
@@ -131,7 +129,7 @@ func TestMCPStoreFailureShutdown(t *testing.T) {
 			}
 			wantReports := 0
 			switch name {
-			case "prelatched", "running", "eof_race", "owner_drain":
+			case "prelatched", "running", "eof_race", "owner_drain", "serve":
 				wantReports = 1
 			}
 			if log := r.stderr.String(); strings.Count(log, "event=terminal_fault outcome=failed component=store tool=not_applicable category=tool_store_not_quiescent") != wantReports {
@@ -157,13 +155,8 @@ func TestMCPStoreFailureShutdown(t *testing.T) {
 				default:
 					t.Error("store not quiesced after command exit")
 				}
-				if name == "serve" {
-					t.Error("serve installed the stdio observer")
-				}
 			default:
-				if name != "serve" {
-					t.Error("stdio did not install the store observer")
-				}
+				t.Error("the command did not install the store observer")
 			}
 			if owner.started.Load() {
 				st, err := store.Open(context.Background(), dir, slog.New(slog.DiscardHandler))

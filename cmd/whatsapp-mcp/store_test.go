@@ -138,7 +138,7 @@ func runWith(t *testing.T, dir string, body func(context.Context, *lifecycle, *s
 	var stderr bytes.Buffer
 	s := &streams{stdin: strings.NewReader(""), stdout: &bytes.Buffer{}, stderr: &stderr}
 	cmd := &command{name: "stdio", flags: true}
-	code := runShell("stdio", cmd, []string{"--data-dir", dir}, s, func(ctx context.Context, lc *lifecycle, logger *slog.Logger, st *store.Store, s *streams, _ *wa.LIDCursor) (*ownerHandle, bool) {
+	code := runShell("stdio", cmd, []string{"--data-dir", dir}, s, nil, func(ctx context.Context, lc *lifecycle, logger *slog.Logger, st *store.Store, s *streams, _ *wa.LIDCursor) (*ownerHandle, bool) {
 		body(ctx, lc, logger, st)
 		<-lc.ctx.Done()
 		return nil, false
@@ -333,7 +333,7 @@ func TestShellSavedSessionStartupExhaustion(t *testing.T) {
 			withRealOwnerSeam(t, refusedRealSessionFactory(&dials))
 			signals := make(chan os.Signal, 2)
 			stdin := blockingReader{closed: make(chan struct{})}
-			pr := startShellStdin(t, kind, signals, stdin, nil, "--data-dir", dir)
+			pr := startShellStdin(t, kind, signals, stdin, nil, withListen(t, kind, "--data-dir", dir)...)
 			deadline := time.Now().Add(60 * time.Second)
 			for !strings.Contains(pr.diagnostics(), "reconnect_denied") && time.Now().Before(deadline) {
 				time.Sleep(50 * time.Millisecond)
@@ -390,7 +390,7 @@ func TestShellSavedSessionAttemptTimeoutAndCancellation(t *testing.T) {
 			})
 			signals := make(chan os.Signal, 2)
 			stdin := blockingReader{closed: make(chan struct{})}
-			pr := startShellStdin(t, kind, signals, stdin, nil, "--data-dir", dir)
+			pr := startShellStdin(t, kind, signals, stdin, nil, withListen(t, kind, "--data-dir", dir)...)
 			deadline := time.Now().Add(90 * time.Second)
 			for !strings.Contains(pr.diagnostics(), "connect_timeout") && time.Now().Before(deadline) {
 				time.Sleep(100 * time.Millisecond)
@@ -501,7 +501,7 @@ func TestShellSavedSessionFailureIsNotRetried(t *testing.T) {
 			})
 			signals := make(chan os.Signal, 2)
 			stdin := blockingReader{closed: make(chan struct{})}
-			pr := startShellStdin(t, kind, signals, stdin, nil, "--data-dir", dir)
+			pr := startShellStdin(t, kind, signals, stdin, nil, withListen(t, kind, "--data-dir", dir)...)
 			deadline := time.Now().Add(30 * time.Second)
 			for !strings.Contains(pr.diagnostics(), "reconnect_denied") && time.Now().Before(deadline) {
 				time.Sleep(50 * time.Millisecond)
@@ -539,7 +539,7 @@ func TestShellSavedSessionOutdatedHandoff(t *testing.T) {
 			})
 			signals := make(chan os.Signal, 2)
 			stdin := blockingReader{closed: make(chan struct{})}
-			pr := startShellStdin(t, kind, signals, stdin, nil, "--data-dir", dir)
+			pr := startShellStdin(t, kind, signals, stdin, nil, withListen(t, kind, "--data-dir", dir)...)
 			connects := func() int {
 				if fs := fsp.Load(); fs != nil {
 					return fs.connects()

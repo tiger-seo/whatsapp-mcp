@@ -17,6 +17,10 @@ import (
 // shutdownTimeout marks a slow shutdown as unsuccessful without abandoning cleanup.
 const shutdownTimeout = 10 * time.Second
 
+// serveShutdownTimeout is the same for serve, which first waits up to 5 s for its HTTP handlers and then gives the
+// owner its whole bound.
+const serveShutdownTimeout = 5*time.Second + shutdownTimeout
+
 type stopStep struct {
 	name string
 	stop func(context.Context) error
