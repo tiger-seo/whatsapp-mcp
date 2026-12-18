@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/tiger-seo/whatsapp-mcp/internal/mcp"
 	h "github.com/tiger-seo/whatsapp-mcp/specs/010-http-daemon-connect/testdata/feasibility/harness"
@@ -282,4 +283,88 @@ func TestInitializeVariantsThenRequests(t *testing.T) {
 		}
 	}
 	t.Logf("failed initialize, then a request in the same session:\n%s", strings.Join(rows, "\n"))
+}
+
+// Per-request protocol inputs: a request whose _meta names a protocol version of 2026-07-28 is handled by the SDK
+// without the initialize lifecycle. Found by the design review of 2026-12-17, round 2.
+const perRequestMeta = `{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}`
+
+func perRequestInputs() []struct{ name, body string } {
+	initialize := strings.Replace(h.Initialize(v), `"params":{`,
+		`"params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},`, 1)
+	return []struct{ name, body string }{
+		{"ping with _meta", rpc("ping", perRequestMeta)},
+		{"initialize with _meta", initialize},
+		{"tools/list with _meta", rpc("tools/list", perRequestMeta)},
+		{"logging/setLevel with _meta", rpc("logging/setLevel", strings.Replace(perRequestMeta, `{"_meta"`, `{"level":"error","_meta"`, 1))},
+		{"server/discover with _meta", rpc("server/discover", perRequestMeta)},
+	}
+}
+
+// Over HTTP: a fresh daemon per input. initialize goes without a session ID, the rest into an initialized session,
+// each with and without the version header.
+func TestPerRequestMetaOverHTTP(t *testing.T) {
+	var rows []string
+	for _, tc := range perRequestInputs() {
+		for _, header := range []string{v, ""} {
+			d := h.Start(t, h.ProductionLimits())
+			req := h.Req{Version: header, Body: tc.body}
+			if !strings.HasPrefix(tc.name, "initialize") {
+				req.Session = d.RawSession(t)
+			}
+			r := d.Raw(t, req)
+			time.Sleep(250 * time.Millisecond)
+			rows = append(rows, fmt.Sprintf("%-30s header %-10q status %d, latch fired: %-5v, result: %v", tc.name, header, r.Status, d.LatchFired(), strings.Contains(r.Body, `"result"`)))
+		}
+	}
+	t.Logf("per-request protocol inputs over HTTP:\n%s", strings.Join(rows, "\n"))
+}
+
+// Over the guarded in-memory transport, which is the guard embedded stdio uses: each input as the first message.
+func TestPerRequestMetaOverGuardedTransport(t *testing.T) {
+	var rows []string
+	for _, tc := range perRequestInputs() {
+		latch := mcp.NewSDKErrorLatch()
+		server := sdk.NewServer(&sdk.Implementation{Name: "guarded", Version: "1"}, &sdk.ServerOptions{Logger: latch.Logger()})
+		serverSide, clientSide := sdk.NewInMemoryTransports()
+		ss, err := server.Connect(t.Context(), mcp.GuardTransport(serverSide), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client, err := clientSide.Connect(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		message, err := jsonrpc.DecodeMessage([]byte(tc.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		if err := client.Write(ctx, message); err != nil {
+			t.Fatal(err)
+		}
+		reply := "none"
+		if m, err := client.Read(ctx); err == nil {
+			encoded, err := jsonrpc.EncodeMessage(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reply = string(encoded)
+			if len(reply) > 110 {
+				reply = reply[:110] + "..."
+			}
+		}
+		cancel()
+		time.Sleep(250 * time.Millisecond)
+		fired := false
+		select {
+		case <-latch.Done():
+			fired = true
+		default:
+		}
+		rows = append(rows, fmt.Sprintf("%-30s latch fired: %-5v reply: %s", tc.name, fired, reply))
+		_ = client.Close()
+		_ = ss.Close()
+	}
+	t.Logf("per-request protocol inputs over the guarded transport, before initialize:\n%s", strings.Join(rows, "\n"))
 }

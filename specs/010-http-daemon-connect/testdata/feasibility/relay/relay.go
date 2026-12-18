@@ -206,7 +206,7 @@ func Run(ctx context.Context, in io.Reader, out io.Writer, o Options) error {
 			}
 			req, isReq := m.(*jsonrpc.Request)
 			if isReq && o.LocalDiscover && req.Method == "server/discover" && req.ID.IsValid() {
-				if !reply(req, jsonrpc.CodeMethodNotFound, "request failed") {
+				if !reply(req, jsonrpc.CodeMethodNotFound, "method not found") {
 					stdin <- errors.New("stdout closed")
 					return
 				}
