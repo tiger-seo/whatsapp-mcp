@@ -87,7 +87,7 @@ var registry = func() []Setting {
 			Flag:    "media-download-enabled",
 			FileKey: "media_download_enabled",
 			Default: func(Inputs) (string, error) { return "false", nil },
-			Usage:   "Allow attachment downloads in embedded stdio (true or false)",
+			Usage:   "Allow attachment downloads in stdio and serve (true or false)",
 			ParseText: func(s string) (any, error) {
 				switch s {
 				case "true":
@@ -129,6 +129,8 @@ var registry = func() []Setting {
 			Apply: func(c *Config, v any) { c.MediaRetentionDays = v.(int) },
 			Text:  func(c *Config) string { return strconv.Itoa(c.MediaRetentionDays) },
 		},
+		listenSetting(),
+		connectSetting(),
 	}
 }
 

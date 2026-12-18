@@ -860,6 +860,15 @@ func loadStartup(cmd *command, args []string, s *streams) (cfg *config.Config, l
 	for _, w := range warnings {
 		logger.Warn("unknown environment variable", "name", w.Name)
 	}
+	if cfg.Connect != "" {
+		// A command that cannot relay must not run as if the URL had not been given.
+		reason := "applies to the stdio command only"
+		if cmd.name == "stdio" {
+			reason = "is not implemented yet"
+		}
+		s.reportStartupError(&config.SettingError{Setting: "connect", Origin: cfg.Origin("connect"), Redacted: true, Reason: reason})
+		return nil, nil, exitUsage, false
+	}
 	for _, attrs := range cfg.LogValues() {
 		logger.LogAttrs(context.Background(), slog.LevelDebug, "config", attrs...)
 	}

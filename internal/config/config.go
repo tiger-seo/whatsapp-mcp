@@ -57,10 +57,14 @@ type Config struct {
 	SendAllowedRecipients []string
 	// FFmpeg is the configured converter; empty means the one found on PATH when it is needed.
 	FFmpeg string
-	// MediaDownloadEnabled authorizes attachment retrieval in embedded stdio only.
+	// MediaDownloadEnabled authorizes attachment retrieval in stdio and serve.
 	MediaDownloadEnabled bool
 	// MediaRetentionDays is the age cutoff in 24-hour periods. Zero disables age cleanup.
 	MediaRetentionDays int
+	// Listen is the loopback address serve binds, with localhost already replaced by 127.0.0.1.
+	Listen string
+	// Connect is the URL of a running serve that stdio relays to. Empty means an embedded session.
+	Connect string
 
 	origins map[string]Origin
 }
